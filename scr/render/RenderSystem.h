@@ -461,9 +461,22 @@ private:
 #if IMC_SHADOW_VSM
     // 测试实体球体（M0）：在前向 pass（composite FBO，已有场景深度）绘制。
     void drawTestLights(const glm::mat4& view, const glm::mat4& projection);
-    // VSM 页渲染时回调：把本机/远程玩家模型画进当前页（与 CSM 的 caster 一致）。
+
+    // 一帧内动态 caster（玩家模型）的绘制条目。与传给 VSM 的世界 AABB 数组同序，
+    // 页渲染回调按索引只绘制与本页光空间足迹相交的条目。
+    struct ShadowCasterDrawItem {
+        PlayerModel* model = nullptr;      // 本机模型，或共享的 m_remotePlayerModel
+        const PlayerPose* pose = nullptr;  // 指向 Player / NetPlayer 的动画姿态（帧内有效）
+        glm::vec3 footPos { 0.0f };        // 模型脚底中心世界坐标
+    };
+    // 收集本帧应进入阴影贴图的玩家模型：同时产出绘制条目与 VSM 用的世界 AABB（同序）。
+    void collectPlayerShadowCasters(Player* player, NetManager* netManager,
+                                    std::vector<ShadowCasterDrawItem>& outItems,
+                                    std::vector<ShadowGeometryChange>& outBounds);
+    // VSM 页渲染回调：只画 casterIndices 指定的条目（即对本页有投影的玩家）。
     void drawPlayerShadowCasters(const glm::mat4& lightVP,
-                                 Player* player, NetManager* netManager);
+                                 const ShadowCasterDrawItem* items, int itemCount,
+                                 const uint32_t* casterIndices, int casterIndexCount);
 #endif
 
     // 为所有方块物品离屏渲染等距立方体 UI 图标，回填 ItemDefinition::guiIconTexture。

@@ -15,20 +15,20 @@
 #include <iostream>
 
 namespace {
-constexpr float kLevelPad      = 50.0f;  // 沿光向包住 caster 的余量
-constexpr int   kPageExpansion = 2;      // 视锥页集合外扩（caster 余量）
-constexpr int   kMarkStride    = 1;      // 标记抽稀步长（先用 1 验证正确性）
-constexpr float kBlendBand     = 8.0f;   // 层切换过渡带（米）
+    constexpr float kLevelPad      = 50.0f;  // 沿光向包住 caster 的余量
+    constexpr int   kPageExpansion = 2;      // 视锥页集合外扩（caster 余量）
+    constexpr int   kMarkStride    = 1;      // 标记抽稀步长（先用 1 验证正确性）
+    constexpr float kBlendBand     = 8.0f;   // 层切换过渡带（米）
 
-// 页网格吸附 / 页坐标取整必须容忍浮点误差：已经在网格上的值（误差 ~1e-6）
-// 若被 floor 向下取到相邻页，shiftLevel 会把页内容整体挪一页而重建矩阵又吸附回
-// 原位 —— 矩阵不动、映射动了，缓存页内容与世界永久错位（静态相机也会每帧漂移）。
-inline float snapToPageGrid(float v, float pageWorld) {
-    return std::floor(v / pageWorld + 1e-3f) * pageWorld;
-}
-inline int pageIndexFloor(float v, float pageWorld) {
-    return (int)std::floor(v / pageWorld + 1e-3f);
-}
+    // 滑窗死区（页单位）：相机相对窗口中心的偏移超过 0.5 + 该值页才翻页
+    constexpr float kPageSlideDeadZonePages = 0.25f;
+
+    // 页网格吸附必须容忍浮点误差：已经在网格上的值（误差 ~1e-6）
+    // 若被 floor 向下取到相邻页，shiftLevel 会把页内容整体挪一页而重建矩阵又吸附回
+    // 原位 —— 矩阵不动、映射动了，缓存页内容与世界永久错位（静态相机也会每帧漂移）。
+    inline float snapToPageGrid(float v, float pageWorld) {
+        return std::floor(v / pageWorld + 1e-3f) * pageWorld;
+    }
 }
 
 bool VirtualShadowMap::initialize() {
@@ -65,8 +65,10 @@ void VirtualShadowMap::destroyResources() {
     m_pageBases.clear();
     m_pageSectionIdx.clear();
     m_scratchSections.clear();
+    m_dynamicDrawScratch.clear();
     m_casters.clear();
     m_dynamicCasterBounds.clear();
+    for (auto& rects : m_dynCasterRects) rects.clear();
     m_extraCasterDraw = nullptr;
     m_matricesReady = false;
     m_stats = Stats{};
@@ -333,14 +335,23 @@ void VirtualShadowMap::updateLevelMatrices(const glm::vec3& camPos,
     }
 
     // 每层按自己的 pageWorld 滑动窗口；物理页内容对应同一世界区域。
+    //
+    // 死区：相机相对窗口中心的偏移超过 0.5 + kPageSlideDeadZonePages 页才翻页，
+    // 翻页量按 round 取整，把相机放回距中心 ≤ 0.5 页处。旧实现在偏移穿过 0 附近
+    // （floor(+ε)=0 / floor(-ε)=-1）会反复翻页；加死区后，同向再翻至少要走
+    // ~0.5 页，反向约 1 页，避免边界抖动导致的页反复分配/重画。
     for (int i = 0; i < m_levelCount; ++i) {
         LevelState& lv = m_levels[i];
         const glm::vec3 camLS = glm::vec3(lv.lightView * glm::vec4(camPos, 1.0f));
-        const int sx = pageIndexFloor(camLS.x, lv.pageWorld);
-        const int sy = pageIndexFloor(camLS.y, lv.pageWorld);
+        const float offX = camLS.x / lv.pageWorld;   // 相对窗口中心的偏移（页）
+        const float offY = camLS.y / lv.pageWorld;
 
-        // TODO，边界处会滑，也就是反复穿过一条边界，感觉可以加入死区
-        // 也就是离开边界一定距离（假设0.5pageworld）后再切换，此时如果想要再次切换，需要再移动1.0pageworld的距离（0.5到原边界+0.5死区）
+        const float slideThreshold = 0.5f + kPageSlideDeadZonePages;
+        int sx = 0, sy = 0;
+        if (offX >  slideThreshold) sx = (int)std::lround(offX);
+        else if (offX < -slideThreshold) sx = (int)std::lround(offX);
+        if (offY >  slideThreshold) sy = (int)std::lround(offY);
+        else if (offY < -slideThreshold) sy = (int)std::lround(offY);
         if (sx == 0 && sy == 0) continue;
         const glm::vec3 right(lv.lightView[0][0], lv.lightView[1][0], lv.lightView[2][0]);
         const glm::vec3 upv  (lv.lightView[0][1], lv.lightView[1][1], lv.lightView[2][1]);
@@ -367,7 +378,7 @@ void VirtualShadowMap::shiftLevel(LevelState& lv, int dxPages, int dyPages) {
     std::fill(lv.lastFrame.begin(), lv.lastFrame.end(), 0u);
     std::fill(lv.valid.begin(), lv.valid.end(), 0);
 
-    std::vector<uint8_t> kept((size_t)P * P, 0); // TODO位操作减少空间申请，或者改用bool，不过提升不大，不知有无作用
+    std::vector<uint8_t> kept((size_t)P * P, 0);
     for (int y = 0; y < P; ++y) {
         const int oy = y + dyPages;
         if (oy < 0 || oy >= P) continue;
@@ -383,7 +394,7 @@ void VirtualShadowMap::shiftLevel(LevelState& lv, int dxPages, int dyPages) {
         }
     }
 
-    // 只回收本层移出窗口的物理页（自由栈是各层共享的）
+    // 只回收本层移出窗口的物理页
     for (size_t oi = 0; oi < kept.size(); ++oi) {
         if (!kept[oi] && oldPhys[oi] >= 0)
             m_freePhys.push_back((uint32_t)oldPhys[oi]);
@@ -631,15 +642,14 @@ void VirtualShadowMap::resetLevelCache(LevelState& lv) {
     lv.requested.clear();
     lv.dirty.clear();
     lv.ranges.clear();
-    lv.basePageX = lv.basePageY = 0;
+    // 刻意不清 basePage：它记录「窗口原点相对本层矩阵原点滑过多少整页」，只由
+    // shiftLevel 累加、由 rebuildLevelMatrices 清零（重建矩阵时窗口原点重新定义）。
+    // resetLevelCache 只丢弃页映射/内容，矩阵未变 → 世界→页的映射也没变，basePage
+    // 必须保持与矩阵一致。若在这里清零，consumePageMark 会把上一帧（旧 basePage）
+    // 的 GPU 标记平移 (oldBase - 0) 页，请求页集整体错位，造成局部阴影短暂缺失。
     lv.tableDirty = true;
 }
 
-// TODO
-// resetPageCache() 会重置 basePage 却没有调用 discardPendingMarks()，而
-// invalidateAllMappedPages() 调了。如果你希望这条路径也严格干净，可以在 resetPageCache 末尾补一次
-// discardPendingMarks()——尤其是在 vsm_page_cache = false 那种每帧 reset 的调试模式下，否则 basePage
-// 非零时标记重映射会错位。
 void VirtualShadowMap::resetPageCache() {
     for (int i = 0; i < m_levelCount; ++i) resetLevelCache(m_levels[i]);
     m_freePhys.clear();
@@ -878,6 +888,25 @@ void VirtualShadowMap::buildPageBuckets(const bool* levelNeedsWork) {
     }
 }
 
+// 每层预计算每个动态 caster 覆盖的页矩形，供 renderPages 逐页 O(1) 判断
+// 「本页要不要画这个人」。否则太阳步进时（可能重画上千页）× 每页 8 角点变换
+// 会在主线程上累积成可观的开销。索引与 m_dynamicCasterBounds 一一对应。
+void VirtualShadowMap::buildDynamicCasterRects() {
+    for (int L = 0; L < m_levelCount; ++L) {
+        LevelState& lv = m_levels[L];
+        std::vector<glm::ivec4>& rects = m_dynCasterRects[L];
+        rects.resize(m_dynamicCasterBounds.size());
+        for (size_t i = 0; i < m_dynamicCasterBounds.size(); ++i) {
+            const ShadowGeometryChange& b = m_dynamicCasterBounds[i];
+            int px0 = 0, px1 = -1, py0 = 0, py1 = -1;
+            if (computeAABBPageRect(lv, b.min, b.max, px0, px1, py0, py1))
+                rects[i] = glm::ivec4(px0, py0, px1, py1);
+            else
+                rects[i] = glm::ivec4(0, 0, -1, -1);   // 不在本层
+        }
+    }
+}
+
 void VirtualShadowMap::buildDirtyPageCommands() {
     PROFILE_SCOPE("vsm.buildDirtyPageCommands");
 
@@ -1023,7 +1052,25 @@ void VirtualShadowMap::renderPages(const ChunkManager& cm, BlockRenderer& blockR
 #endif
             }
 
-            if (m_extraCasterDraw) m_extraCasterDraw(pageVP);  // 似乎每页都要绘制dycast
+            // 动态 caster：只在本页有投影时绘制，且只画与本页光空间足迹相交的模型。
+            // lv.dynamic[page] 由 markDynamicPagesForAABB 置位（本帧有玩家 AABB 覆盖该页）；
+            // 再按预计算的页矩形筛掉同层内相距很远、与本页无关的玩家。
+            // 上一帧位置所在页只被 invalidatePagesForAABB 标脏（不置 dynamic），
+            // 因此这里不会把当前模型画到旧位置页——那些页只需清回“无遮挡”。
+            if (m_extraCasterDraw && lv.dynamic[page]) {
+                const std::vector<glm::ivec4>& rects = m_dynCasterRects[L];
+                m_dynamicDrawScratch.clear();
+                for (uint32_t ci = 0; ci < (uint32_t)rects.size(); ++ci) {
+                    const glm::ivec4& r = rects[ci];
+                    if (r.z < r.x) continue;                 // 该 caster 不在本层
+                    if (px < r.x || px > r.z || py < r.y || py > r.w) continue;
+                    m_dynamicDrawScratch.push_back(ci);
+                }
+                if (!m_dynamicDrawScratch.empty()) {
+                    m_extraCasterDraw(pageVP, m_dynamicDrawScratch.data(),
+                                      (int)m_dynamicDrawScratch.size());
+                }
+            }
 
             lv.valid[page] = 1;
             m_tableNeedsUpload = true;   // 内容已更新，渲染后上传页表
@@ -1092,7 +1139,7 @@ void VirtualShadowMap::render(const ChunkManager& cm, BlockRenderer& blockRender
         }
     }
 
-    // 动态 caster（玩家）AABB 是否与上帧完全一致
+    // 动态 caster（玩家）AABB 是否与上帧完全一致 TODO 这个似乎不需要也不准确，因为不能表述玩家动画变化
     bool dynSame = m_dynamicCasterBounds.size() == m_prevDynBounds.size();
     if (dynSame) {
         for (size_t i = 0; i < m_dynamicCasterBounds.size(); ++i) {
@@ -1119,11 +1166,17 @@ void VirtualShadowMap::render(const ChunkManager& cm, BlockRenderer& blockRender
         return;
     }
 
-    // 动态 caster（玩家）：每层强制标脏其覆盖页
+    // 动态 caster（玩家）：每层强制标脏其覆盖页。
+    // 先失效“上一帧位置”覆盖的页（只清内容、不置 dynamic）：玩家瞬移/高速移动后，
+    // 旧位置的阴影不能冻结在地面上。旧页没有当前模型，renderPages 不会在那里画人，
+    // 只会把它清回“无遮挡”（见 lv.dynamic 的用法）。
     for (int Lv = 0; Lv < m_levelCount; ++Lv)
         std::fill(m_levels[Lv].dynamic.begin(), m_levels[Lv].dynamic.end(), (uint8_t)0);
+    for (const ShadowGeometryChange& b : m_prevDynBounds)
+        invalidatePagesForAABB(b.min, b.max);
     for (const ShadowGeometryChange& b : m_dynamicCasterBounds)
         markDynamicPagesForAABB(b.min, b.max);
+    buildDynamicCasterRects();
 
     ++m_frameCounter;
 

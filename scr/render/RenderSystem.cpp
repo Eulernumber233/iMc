@@ -1407,31 +1407,15 @@ void RenderSystem::render(const ChunkManager& chunkManager,
         }
         PROFILE_SCOPE("vsmRender");
 
-        // 玩家模型作为动态 caster 并在每张脏页的 pageVP 下调用深度绘制回调
+        // 玩家模型作为动态 caster：收集条目 + 世界 AABB（同序），交给 VSM。
+        // 页渲染时只对「本页有投影」的条目回调绘制，而不是每张脏页都画所有人。
+        std::vector<ShadowCasterDrawItem> casterItems;
         std::vector<ShadowGeometryChange> dynamicBounds;
-        if (player && player->shouldRenderOwnModel()) {
-            glm::vec3 foot = player->getModelFootPosition();
-            ShadowGeometryChange b;
-            b.min = foot - glm::vec3(0.4f, 0.0f, 0.4f);
-            b.max = foot + glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING + 0.1f, 0.4f);
-            dynamicBounds.push_back(b);
-        }
-        if (netManager && netManager->isConnected()) {
-            const auto& players = netManager->getPlayers();
-            uint16_t localId = netManager->getLocalPlayerId();
-            for (const auto& [id, rp] : players) {
-                if (id == localId) continue;
-                glm::vec3 pos = rp->getRenderPosition();
-                if (pos.x == 0.0f && pos.y == 0.0f && pos.z == 0.0f) continue;
-                ShadowGeometryChange b;
-                b.min = pos - glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f, 0.4f);
-                b.max = pos + glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f, 0.4f);
-                dynamicBounds.push_back(b);
-            }
-        }
+        collectPlayerShadowCasters(player, netManager, casterItems, dynamicBounds);
         m_vsm->setExtraShadowCasters(
-            [this, player, netManager](const glm::mat4& vp) {
-                drawPlayerShadowCasters(vp, player, netManager);
+            [this, items = std::move(casterItems)](const glm::mat4& vp,
+                                                   const uint32_t* idx, int count) {
+                drawPlayerShadowCasters(vp, items.data(), (int)items.size(), idx, count);
             },
             dynamicBounds);
 
@@ -2249,17 +2233,25 @@ void RenderSystem::lightingPass(const std::shared_ptr<Camera>camera
 }
 
 #if IMC_SHADOW_VSM
-// VSM 页渲染的额外 caster TODO 每页桶里有dycast就要绘制所有cast吗？及dycast在这里似乎没做区分
-void RenderSystem::drawPlayerShadowCasters(const glm::mat4& lightVP,
-                                           Player* player, NetManager* netManager) {
-    m_modelDepthShader.use();
-    m_modelDepthShader.setMat4("lightSpaceMatrix", lightVP);
+// 收集本帧要进入阴影贴图的玩家模型。绘制条目与世界 AABB 同序、一一对应：
+// VSM 的页渲染回调按下标告诉这里「本页只需要画哪几个」，避免每张脏页都画所有人。
+void RenderSystem::collectPlayerShadowCasters(
+    Player* player, NetManager* netManager,
+    std::vector<ShadowCasterDrawItem>& outItems,
+    std::vector<ShadowGeometryChange>& outBounds) {
+    outItems.clear();
+    outBounds.clear();
 
+    // 顺序约定：先本机，再远程（getPlayers() 的迭代顺序）。绘制侧按同一索引取。
     if (player && player->shouldRenderOwnModel()) {
         PlayerModel* pm = player->getModel();
         if (pm) {
-            pm->drawPosed(m_modelDepthShader,
-                player->getModelFootPosition(), player->getPose());
+            const glm::vec3 foot = player->getModelFootPosition();
+            ShadowGeometryChange b;
+            b.min = foot - glm::vec3(0.4f, 0.0f, 0.4f);
+            b.max = foot + glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING + 0.1f, 0.4f);
+            outBounds.push_back(b);
+            outItems.push_back({ pm, &player->getPose(), foot });
         }
     }
 
@@ -2268,13 +2260,38 @@ void RenderSystem::drawPlayerShadowCasters(const glm::mat4& lightVP,
         const uint16_t localId = netManager->getLocalPlayerId();
         for (const auto& [id, rp] : players) {
             if (id == localId) continue;
-            glm::vec3 pos = rp->getRenderPosition();
+            const glm::vec3 pos = rp->getRenderPosition();
             if (pos.x == 0.0f && pos.y == 0.0f && pos.z == 0.0f) continue;
+
+            ShadowGeometryChange b;
+            b.min = pos - glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f, 0.4f);
+            b.max = pos + glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f, 0.4f);
+            outBounds.push_back(b);
+
             glm::vec3 footPos = pos;
             footPos.y -= PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f;
-            m_remotePlayerModel.drawPosed(m_modelDepthShader,
-                footPos, rp->animator.getPose());
+            outItems.push_back({ &m_remotePlayerModel, &rp->animator.getPose(), footPos });
         }
+    }
+}
+
+// VSM 页渲染的额外 caster：只画 casterIndices 指定的条目。
+// 索引由 VirtualShadowMap 按「玩家 AABB 与本页光空间足迹相交」预先筛出，
+// 因此这里不再判断玩家是否在本页附近，也不再重复遍历网络玩家表。
+void RenderSystem::drawPlayerShadowCasters(const glm::mat4& lightVP,
+                                           const ShadowCasterDrawItem* items, int itemCount,
+                                           const uint32_t* casterIndices, int casterIndexCount) {
+    if (!items || !casterIndices || casterIndexCount <= 0) return;
+
+    m_modelDepthShader.use();
+    m_modelDepthShader.setMat4("lightSpaceMatrix", lightVP);
+
+    for (int k = 0; k < casterIndexCount; ++k) {
+        const uint32_t ci = casterIndices[k];
+        if (ci >= (uint32_t)itemCount) continue;
+        const ShadowCasterDrawItem& it = items[ci];
+        if (!it.model || !it.pose) continue;
+        it.model->drawPosed(m_modelDepthShader, it.footPos, *it.pose);
     }
 
     glActiveTexture(GL_TEXTURE0);

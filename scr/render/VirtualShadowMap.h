@@ -53,9 +53,10 @@ public:
                 const glm::vec3& lightDir, float sunIntensity);
 
     // 动态 caster（玩家模型）：每帧传入世界 AABB（强制重画其覆盖的页）与绘制回调。
-    using ExtraCasterDrawFn = std::function<void(const glm::mat4&)>;
-    void setExtraShadowCasters(ExtraCasterDrawFn fn,
-                               const std::vector<ShadowGeometryChange>& bounds);
+    // 回调额外收到「与本页光空间足迹相交的 caster 下标」列表（对应 bounds 下标），
+    // 调用方据此只绘制本页真正有投影的模型。页本身没有动态 caster 时不会调用。
+    using ExtraCasterDrawFn = std::function<void(const glm::mat4& pageVP, const uint32_t* casterIndices, int casterCount)>;
+    void setExtraShadowCasters(ExtraCasterDrawFn fn, const std::vector<ShadowGeometryChange>& bounds);
 
     // 影子可见度：G-Buffer 深度/法线 → 选层 → 页表 → 池深度比较 → R8
     void visibilityPass(GLuint gDepth, GLuint gNormal, GLuint blueNoiseTex,
@@ -106,7 +107,7 @@ private:
         std::vector<int32_t>  vToPhys;   // 页表：虚拟空间到物理空间
         std::vector<uint32_t> lastFrame; // 上次写入时的帧号
         std::vector<uint8_t>  valid;     // 虚拟空间下标记无效page
-        std::vector<uint8_t>  dynamic;   // 本帧有动态 caster（玩家）的页 TODO 似乎可以换成bool
+        std::vector<uint8_t>  dynamic;   // 本页是否有动态 caster（玩家）
         std::vector<uint32_t> requested; // 屏幕空间里的页号
         std::vector<uint32_t> dirty;     // requested中的脏页（记录request序号）
         std::vector<PageRange> ranges;   // 偏移为全局命令数组下标（仅dirty页有数据，n == request.size()）
@@ -154,6 +155,7 @@ private:
     void updatePageCache();
     void uploadPageTable();          // 渲染后上传：valid 位反映“内容是否已重画”
     void buildPageBuckets(const bool* levelNeedsWork);
+    void buildDynamicCasterRects();
     void buildDirtyPageCommands();
     void uploadPerPageBuffers();
     void renderPages(const ChunkManager& cm, BlockRenderer& blockRenderer);
@@ -204,10 +206,14 @@ private:
     std::vector<glm::vec4> m_pageBases;                 // 各section世界坐标
     std::vector<uint32_t> m_pageSectionIdx;
     std::vector<Section*> m_scratchSections;
+    std::vector<uint32_t> m_dynamicDrawScratch;         // 逐页复用：本页相交的动态 caster 下标
 
     // caster（与相机视锥无关）与动态 caster
     std::vector<ShadowCasterSection> m_casters;
     std::vector<ShadowGeometryChange> m_dynamicCasterBounds;
+    // 每层每个动态 caster 覆盖的页矩形：x=px0, y=py0, z=px1, w=py1；
+    // z < x 表示该 caster 不在本层。每帧 buildDynamicCasterRects() 重建。
+    std::vector<glm::ivec4> m_dynCasterRects[kMaxLevels];
     ExtraCasterDrawFn m_extraCasterDraw;
 
     bool m_resourcesDirty = true;
