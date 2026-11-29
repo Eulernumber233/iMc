@@ -1,6 +1,7 @@
 ﻿#include "Shader.h"
 #include "RuntimeConfig.h"
 #include <filesystem>
+#include <fstream>
 #include <cstdint>
 #include <cstdio>
 
@@ -8,10 +9,11 @@
 int Shader::s_forceRecompileOverride = -1;
 
 Shader::Shader(const std::initializer_list<
-    std::pair<GLenum, const char*>>& shaders)
+    std::pair<GLenum, const char*>>& shaders,
+    const ShaderDefines& defines)
 {
-    // 缓存文件名由各着色器路径拼接哈希得到
-    std::string cachePath = cachePathFor(shaders);
+    // 缓存文件名由各着色器路径 + 预定义宏拼接哈希得到
+    std::string cachePath = cachePathFor(shaders, defines);
 
     // 是否强制重编：命令行显式设置优先，否则读配置
     bool forceRecompile = (s_forceRecompileOverride >= 0)
@@ -31,7 +33,7 @@ Shader::Shader(const std::initializer_list<
     for (const auto& pair : shaders) {
         GLenum type = pair.first;
         const char* path = pair.second;
-        GLuint shader = createShader(type, path);
+        GLuint shader = createShader(type, path, defines);
         if (shader != 0) {
             shaderObjects.push_back(shader);
         }
@@ -90,14 +92,41 @@ std::string Shader::readShaderSource(const std::string& filePath) {
     }
 }
 
+// 在 #version 行之后插入 "#define name value"。
+// GLSL 规定 #version 必须是第一条有效语句，所以不能简单前置；若找不到 #version
+// 则退化为前置（由驱动报错，便于定位）。
+std::string Shader::injectDefines(const std::string& src, const ShaderDefines& defines) {
+    if (defines.empty()) return src;
+
+    std::string block;
+    for (const auto& d : defines) {
+        block += "#define ";
+        block += d.first;
+        if (!d.second.empty()) {
+            block += ' ';
+            block += d.second;
+        }
+        block += '\n';
+    }
+
+    size_t versionPos = src.find("#version");
+    if (versionPos == std::string::npos) return block + src;
+
+    size_t lineEnd = src.find('\n', versionPos);
+    if (lineEnd == std::string::npos) return src + "\n" + block;
+    return src.substr(0, lineEnd + 1) + block + src.substr(lineEnd + 1);
+}
+
 // 编译Shader
-GLuint Shader::createShader(GLenum type, const std::string& filePath) {
+GLuint Shader::createShader(GLenum type, const std::string& filePath,
+                            const ShaderDefines& defines) {
 
     std::string shaderSourceStr = readShaderSource(filePath);
     if (shaderSourceStr.empty()) {
         std::cerr << "[SHADER ABORT] program build aborted at: " << filePath << std::endl;
         return 0;
     }
+    shaderSourceStr = injectDefines(shaderSourceStr, defines);
     const char* source = shaderSourceStr.c_str();
 
     GLuint shader = glCreateShader(type);
@@ -163,20 +192,44 @@ static std::string driverSignature() {
     return q(GL_VENDOR) + "|" + q(GL_RENDERER) + "|" + q(GL_VERSION);
 }
 
-// 缓存文件名 = 各着色器路径拼接后的 FNV-1a 64 位哈希。
-// 注意：只哈希“文件名”，不哈希文件内容 —— 改了着色器源码但不改名，缓存键不变，
-// 需用 --rebuild-shaders 强制重编（见类注释）。
+// 缓存文件名 = 各着色器「路径 + 文件内容」+ 预定义宏拼接后的 FNV-1a 64 位哈希。
+// 内容参与哈希后，改着色器源码（哪怕不改名）会自动失效旧缓存，无需 --rebuild-shaders。
+// 预定义宏变化也会改变缓存键，避免不同宏组合复用。
 std::string Shader::cachePathFor(const std::initializer_list<
-    std::pair<GLenum, const char*>>& shaders) const
+    std::pair<GLenum, const char*>>& shaders,
+    const ShaderDefines& defines) const
 {
     uint64_t h = 1469598103934665603ull;  // FNV offset basis
+    auto hashChar = [&h](unsigned char c) {
+        h ^= c;
+        h *= 1099511628211ull;             // FNV prime
+    };
     for (const auto& p : shaders) {
         for (const char* s = p.second; s && *s; ++s) {
-            h ^= static_cast<unsigned char>(*s);
-            h *= 1099511628211ull;         // FNV prime
+            hashChar(static_cast<unsigned char>(*s));
         }
-        h ^= static_cast<unsigned char>('|'); // 分隔符，避免不同拼接产生同哈希
-        h *= 1099511628211ull;
+        hashChar('|');                     // 分隔符，避免不同拼接产生同哈希
+
+        // 文件内容参与哈希：源码改动 → 缓存键变化 → 自动重编。
+        std::ifstream in(p.second, std::ios::binary);
+        if (in) {
+            char buf[4096];
+            while (in) {
+                in.read(buf, sizeof(buf));
+                std::streamsize n = in.gcount();
+                for (std::streamsize i = 0; i < n; ++i) {
+                    hashChar(static_cast<unsigned char>(buf[i]));
+                }
+            }
+        }
+        hashChar('#');                     // 内容分隔符
+    }
+    // 预定义宏也参与哈希：name=value|name=value|
+    for (const auto& d : defines) {
+        for (char c : d.first)  hashChar(static_cast<unsigned char>(c));
+        hashChar('=');
+        for (char c : d.second) hashChar(static_cast<unsigned char>(c));
+        hashChar('|');
     }
     char name[24];
     std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(h));

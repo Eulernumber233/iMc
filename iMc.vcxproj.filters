@@ -54,6 +54,12 @@
     <ClCompile Include="scr\render\RenderSystem.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="scr\render\TestLights.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="scr\render\VirtualShadowMap.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="scr\UI\UIManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -64,6 +70,15 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\CliManager.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="scr\debug\AutomationServer.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="scr\debug\TestHarness.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="scr\debug\RenderDocCapture.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\Shader.cpp">
@@ -254,6 +269,15 @@
     <ClInclude Include="scr\render\RenderSystem.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="scr\render\ShadowConfig.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="scr\render\TestLights.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="scr\render\VirtualShadowMap.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="scr\UI\UIManager.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -312,6 +336,21 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\CliManager.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="scr\debug\TestHarnessConfig.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="scr\debug\AutomationServer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="scr\debug\TestHarness.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="scr\debug\RenderDocCapture.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="scr\debug\renderdoc_app.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\core.h">
@@ -501,6 +540,12 @@
     <None Include="shader\g_buffer_baked.vert" />
     <None Include="shader\shadow_mapping_depth_baked.frag" />
     <None Include="shader\shadow_mapping_depth_baked.vert" />
+    <None Include="shader\vsm_visibility.frag" />
+    <None Include="shader\vsm_mark.comp" />
+    <None Include="shader\vsm_depth.vert" />
+    <None Include="shader\vsm_depth.frag" />
+    <None Include="shader\test_light.vert" />
+    <None Include="shader\test_light.frag" />
   </ItemGroup>
   <ItemGroup>
     <Image Include="assert\textures\block\birch_log.png">

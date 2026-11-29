@@ -1,0 +1,20 @@
+{
+  "name": "shadow_static",
+  "description": "固定机位：等待区块/光照收敛，拍最终图+阴影可见度+光照+深度，做 16 帧时序方差和 VSM 状态导出。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "camera.set", "offset": [0.0, 12.0, 14.0], "look_at_player": true, "spectator": true},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 1.0},
+    {"stats": {"name": "settled"}},
+    {"screenshot": {"name": "overview", "passes": ["final", "shadowvis", "lighting", "depth"]}},
+    {"vsm.dump": "vsm_overview.json"},
+    {"temporal": {"name": "overview", "frames": 16, "pass": "final"}},
+    {"assert": {"fps_min": 10, "not_black": true, "vsm_overflow_max": 16,
+                "no_gl_errors": true, "min_chunks_loaded": 25,
+                "max_temporal_std": 120}}
+  ]
+}

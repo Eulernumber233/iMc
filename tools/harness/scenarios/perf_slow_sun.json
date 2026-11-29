@@ -1,0 +1,17 @@
+{
+  "name": "perf_slow_sun",
+  "description": "太阳缓慢移动时的 CSM vs VSM 性能门禁：每模式 5 次采样取中位数，目标 B：VSM FPS >= 0.9 * CSM FPS。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": false},
+    {"cmd": "config.set", "key": "time_scale", "value": 0.01},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "camera.set", "offset": [0.0, 12.0, 14.0], "look_at_player": true, "spectator": true},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 1.0},
+    {"perf": {"samples": 5, "warmup_frames": 180, "interval_frames": 30, "sample_sleep": 0.6}},
+    {"assert": {"fps_min": 80, "vsm_csm_fps_ratio_min": 0.9,
+                "not_black": true, "no_gl_errors": true, "vsm_overflow_max": 32}}
+  ]
+}

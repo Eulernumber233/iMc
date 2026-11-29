@@ -40,6 +40,9 @@ public:
     bool openWorld(const std::string& worldName);
     void closeWorld();
 
+    // 自动化测试：把存档根目录指到独立目录，避免并行测试互相踩/污染用户存档。
+    void setSavesRoot(const std::string& root) { m_savesRoot = root; }
+
     bool isWorldOpen() const { return m_worldOpen; }
     const std::string& getWorldName() const { return m_worldName; }
     uint64_t getSeed() const { return m_seed; }

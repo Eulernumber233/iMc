@@ -1,10 +1,17 @@
 ﻿#pragma once
+#include "ShadowConfig.h"          // 宏必须在任何 #if 之前可见
+#include "../debug/TestHarnessConfig.h"
 #include "../core.h"
+#if IMC_SHADOW_VSM
+#include "TestLights.h"
+#include "VirtualShadowMap.h"
+#endif
 #include "../chunk/ChunkManager.h"
 #include "../chunk/BlockType.h"
 #include <unordered_map>
 #include <vector>
 #include <memory>
+#include <string>
 #include <glm/glm.hpp>
 #include "../Shader.h"
 #include "BlockOutlineRenderer.h"
@@ -37,6 +44,13 @@ public:
         const glm::mat4& view, const glm::mat4& projection);
     void renderDepth(GLuint indirectBuffer, int cmdCount,
         const glm::mat4& lightSpaceMatrix, float nearPlane, float farPlane);
+#if IMC_SHADOW_VSM
+    // VSM 页渲染（实例化路径）：用调用方的深度 shader 渲染 indirect 命令子区间
+    // [firstCmd, firstCmd+cmdCount)。页渲染时每次 MDI 的 gl_DrawID 从 0 起算，
+    // 故 shader 需配合 uSectionBaseOffset 定位该页在全局 sectionBases 中的起点。
+    void renderDepthRangeWithShader(Shader& depthShader, GLuint indirectBuffer,
+        int firstCmd, int cmdCount, const glm::mat4& lightSpaceMatrix);
+#endif
 
 #ifdef IMC_BAKED_SECTION_MESH
     // ── 烘焙路径 ──────────────────────────────────────────────────
@@ -128,6 +142,31 @@ public:
 
     int getDrawCalls() const { return m_drawCalls; }
     int getTotalInstances() const { return m_totalInstances; }
+    int getFrameIndex() const { return (int)m_frameIndex; }
+    int getScreenWidth() const { return m_screenWidth; }
+    int getScreenHeight() const { return m_screenHeight; }
+    float getSunIntensity() const { return m_sunIntensity; }
+
+#if IMC_SHADOW_VSM
+    // DebugUI 面板上下文（RuntimeConfig + 测试实体 + VSM 统计）
+    ShadowDebugContext* getShadowDebugContext() { return &m_shadowDebugCtx; }
+#if IMC_TEST_HARNESS
+    TestLightScene* getTestLights() { return m_testLights.get(); }
+#endif
+#endif
+
+#if IMC_TEST_HARNESS
+    // ---- 自动化测试接口（P0/P1）----
+    // 把指定 pass 的颜色/深度附件读回并写成 PPM（P6）。pass 取值：
+    // final / lighting / position / normal / albedo / properties / depth /
+    // shadowvis / ao。失败时 err 返回原因。
+    bool capturePassToPPM(const std::string& pass, const std::string& path,
+                          std::string* err = nullptr);
+    // 导出 VSM CPU 侧状态（页表 / 每层矩阵 / 每页 valid/lastFrame/统计）。
+    bool dumpVsmState(const std::string& path);
+    // 下一次 render 时重建 VSM 页池/页表（参数改动后调用）。
+    void requestVsmRebuild();
+#endif
 
     // UI
     void initUI();
@@ -144,6 +183,7 @@ public:
     // 预设时间：直接把世界时间跳到 hour（[0,24)），不改比例（调用方决定是否顺便暂停）。
     void setWorldTime(float hour) { m_worldTimeHours = glm::mod(hour, 24.0f); }
     void setSunMoving(bool moving) { m_sunMoving = moving; }
+    void setTimeScale(float s) { m_timeScale = glm::clamp(s, -kTimeScaleMax, kTimeScaleMax); }
     float getTimeScale() const { return m_timeScale; }
     float getWorldTime() const { return m_worldTimeHours; }
     bool  isSunMoving() const { return m_sunMoving; }
@@ -211,6 +251,24 @@ private:
     int    m_shadowAccumCurrIdx = 0;
     bool   m_shadowAccumValid   = false;
 
+    // VSM 半分辨率可见度（仅 VSM 路径）：PCSS 在 half-res FBO 上渲染，
+    // 再用 glBlitFramebuffer(GL_LINEAR) 放大进 m_shadowVisCurr。
+    // CSM 路径与 shadowvis 截图仍读全分辨率 m_shadowVisCurr，下游无感。
+    GLuint m_vsmVisHalfFBO = 0;
+    GLuint m_vsmVisHalfTex = 0;
+
+#if IMC_SHADOW_VSM
+    // ---- VSM 移植 M0：测试台 ----
+    // 点光/发光测试实体（自发光球 + 半透明 gizmo），前向 pass 绘制；
+    // 点光在 lightingPass 打包成最多 4 个 uniform 传给 deferred_lighting。
+    std::unique_ptr<TestLightScene> m_testLights;
+    ShadowDebugContext m_shadowDebugCtx;      // 交给 DebugUI（World.cpp 接线）
+    bool m_testLightDefaultPlaced = false;    // 默认发光球只在首帧按相机朝向摆放一次
+
+    // M1：单层方向光 VSM（页表 + 物理页池 + 逐页渲染 + 4-tap PCF）
+    std::unique_ptr<VirtualShadowMap> m_vsm;
+#endif
+
     // 光照FBO（延迟光照结果）
     GLuint m_lightingFBO;
     GLuint m_lightingColorTexture;            // 光照颜色纹理
@@ -220,31 +278,31 @@ private:
     GLuint m_compositeColor;                  // 最终颜色纹理
     GLuint m_compositeDepth;                   // 最终深度纹理
 
-    // ---- TAA（时域抗锯齿）----
-    // 历史帧 ping-pong：当前帧 resolve 写入 m_taaHistory[m_taaCurrIdx]，
-    // 读取 m_taaHistory[1-m_taaCurrIdx] 作为上一帧累积结果。
+    // TAA
     GLuint m_taaFBO[2]     = { 0, 0 };
     GLuint m_taaHistory[2] = { 0, 0 };
     int    m_taaCurrIdx    = 0;
     unsigned m_frameIndex  = 0;
     bool   m_taaHistoryValid = false;
     bool   m_taaEnabled    = true;
-    // 上一帧的未抖动 viewProj，用于 motion vector 重投影（体素世界静态几何，仅相机动）
+    bool   m_temporalEnabledPrev = true;
     glm::mat4 m_prevViewProj = glm::mat4(1.0f);
+    
+    // 本帧最终上屏的颜色纹理/FBO，供自动化截图读取。
+    GLuint m_lastFinalFBO = 0;
+    GLuint m_lastFinalColorTex = 0;
 
     // 光源参数
     glm::vec3 lightPos = { -100.0f, 100.0f, -50.0f };
     glm::vec3 lightDir = glm::normalize(glm::vec3(1.0f, -1.0f, 0.5f));
 
-    // ---- 世界时间驱动的太阳（o/p/l + 8/9/0 按键）----
-    // 抽象出 0-24 的世界时间（小时），由它换算太阳角度：angle = (h/24)*2π - π/2，
-    // 使 12 点太阳最高、6/18 点在地平线、0 点最低（与 lightPos.y=R*sin(angle) 对齐）。
-    // 时间按"现实秒 → 游戏小时"的比例推进：m_worldTimeHours += m_timeScale * dt。
-    float m_worldTimeHours = 12.0f;   // 当前世界时间 [0,24)，默认正午
-    float m_timeScale      = 0.2f;    // 时间比例：1 现实秒 = 多少游戏小时（可负=倒流）
-    bool  m_sunMoving      = true;    // 时间是否流动（l 切换；关 = 冻结时间）
-    bool  m_timeExternallyDriven = false; // true=时间由网络驱动（客户端），不本地推进
-    static constexpr float kTimeScaleMax = 6.0f; // 比例上限（1 现实秒最多 6 游戏小时 → 4 秒一昼夜）
+    // 世界时间驱动的太阳（o/p/l + 8/9/0 按键）
+    // 抽象出 0-24 的世界时间，由它换算太阳角度：angle = (h/24)*2π - π/2，
+    float m_worldTimeHours = 9.0f;          // 当前世界时间 ，默认 9 点
+    float m_timeScale      = 0.2f;          // 时间比例：1 现实秒 = 多少游戏小时
+    bool  m_sunMoving      = true;          // 时间是否流动
+    bool  m_timeExternallyDriven = false;   // 时间是否由网络驱动，不本地推进
+    static constexpr float kTimeScaleMax = 6.0f;
 
     // 白天->夜晚的强度系数 [0,1]，地平线附近平滑过渡
     float m_sunIntensity = 1.0f;
@@ -275,7 +333,9 @@ private:
     Shader m_deferredLightingShader{ {
         { GL_VERTEX_SHADER,   "shader/deferred_lighting.vert" },
         { GL_FRAGMENT_SHADER, "shader/deferred_lighting.frag" }
-    } };
+    }, ShaderDefines{ { "MAX_POINT_LIGHTS",
+                        IMC_SHADOW_STRINGIFY(IMC_MAX_POINT_LIGHTS) } } 
+    };
     Shader m_modelDepthShader{ {
         { GL_VERTEX_SHADER,   "shader/model_depth.vert" },
         { GL_FRAGMENT_SHADER, "shader/model_depth.frag" }
@@ -375,7 +435,7 @@ private:
         const glm::mat4& view,
         const glm::mat4& projection);
     void hbaoPass(const glm::mat4& view, const glm::mat4& projection);
-    void hbaoBlurPass();
+    void hbaoBlurPass(bool useAccum);
     // AO 时域累积：重投影历史 + 邻域 clamp + 混合 → m_aoAccum[curr]
     void aoAccumulatePass(const glm::mat4& invViewProj, const glm::mat4& prevViewProj);
     // CSM：逐级联算光锥 + 渲染深度到 m_csmDepth 各 layer。结果写入成员
@@ -391,12 +451,20 @@ private:
     void shadowAccumulatePass(const glm::mat4& invViewProj, const glm::mat4& prevViewProj);
     void lightingPass(const std::shared_ptr<Camera>camera,
         const glm::mat4& view, const glm::mat4& projection,
-        const class ChunkManager& chunkManager);
+        const class ChunkManager& chunkManager, bool useShadowAccum);
     void renderOutlines(const glm::mat4& view, const glm::mat4& projection);
     void renderUI();
     // 掉落物：用挤出模型 / 方块立方体 + item 着色器在世界空间绘制
     void renderDroppedItems(const glm::mat4& view, const glm::mat4& projection,
         DroppedItemManager* items);
+
+#if IMC_SHADOW_VSM
+    // 测试实体球体（M0）：在前向 pass（composite FBO，已有场景深度）绘制。
+    void drawTestLights(const glm::mat4& view, const glm::mat4& projection);
+    // VSM 页渲染时回调：把本机/远程玩家模型画进当前页（与 CSM 的 caster 一致）。
+    void drawPlayerShadowCasters(const glm::mat4& lightVP,
+                                 Player* player, NetManager* netManager);
+#endif
 
     // 为所有方块物品离屏渲染等距立方体 UI 图标，回填 ItemDefinition::guiIconTexture。
     // 需在方块纹理数组 + BlockFaceType 映射 + ItemRegistry 就绪后调用（initialize 末尾）。

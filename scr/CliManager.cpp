@@ -8,6 +8,7 @@
 #include <iostream>
 #include <random>
 #include <unordered_set>
+#include <cstdlib>
 #include <windows.h>
 
 #include <GL/glew.h>
@@ -90,8 +91,57 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
         } else if (arg == "--no-rebuild-shaders") {
             // 强制走磁盘缓存查找（覆盖配置文件里的 force_recompile_shaders=true）
             Shader::setForceRecompile(false);
+#if IMC_TEST_HARNESS
+        } else if (arg == "--automation") {
+            // 开启 127.0.0.1 自动化控制通道（可选端口，默认 60012）。
+            m_cmdline.automation = true;
+            m_cmdline.quickStart = true;
+            m_cmdline.exitAfterWorld = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                m_cmdline.automationPort = static_cast<uint16_t>(std::atoi(argv[++i]));
+            }
+        } else if (arg == "--test-mode") {
+            // 确定性测试模式：冻结时间、固定步长、关镜头抖动/自动存档/时域效果。
+            m_cmdline.testMode = true;
+            m_cmdline.quickStart = true;
+            m_cmdline.exitAfterWorld = true;
+        } else if (arg == "--fixed-dt") {
+            if (i + 1 < argc) {
+                m_cmdline.fixedDt = (float)std::atof(argv[++i]);
+                m_cmdline.fixedDtEnabled = true;
+            }
+        } else if (arg == "--seed") {
+            if (i + 1 < argc) {
+                m_cmdline.seed = std::strtoull(argv[++i], nullptr, 10);
+                m_cmdline.seedSet = true;
+            }
+        } else if (arg == "--saves-root") {
+            if (i + 1 < argc) m_cmdline.savesRoot = argv[++i];
+        } else if (arg == "--no-temporal") {
+            m_cmdline.noTemporal = true;
+        } else if (arg == "--exit-after") {
+            if (i + 1 < argc) m_cmdline.exitAfterSeconds = (float)std::atof(argv[++i]);
+        } else if (arg == "--lock-input") {
+            // 自动化运行：忽略物理鼠标/键盘，避免用户误触改变相机或破坏方块。
+            m_cmdline.lockInput = true;
+#endif
         }
     }
+
+#if IMC_TEST_HARNESS
+    // 把命令行选项写入进程级测试配置（World / TestHarness 读取）。
+    TestHarnessOptions& opt = testHarnessOptions();
+    opt.enabled          = m_cmdline.automation;
+    opt.port             = m_cmdline.automationPort;
+    opt.testMode         = m_cmdline.testMode;
+    opt.fixedDtEnabled   = m_cmdline.fixedDtEnabled;
+    opt.fixedDt          = m_cmdline.fixedDt;
+    opt.exitAfterWorld   = m_cmdline.exitAfterWorld;
+    opt.exitAfterSeconds = m_cmdline.exitAfterSeconds;
+    opt.savesRoot        = m_cmdline.savesRoot;
+    opt.noTemporal       = m_cmdline.noTemporal;
+    opt.lockInput        = m_cmdline.lockInput;
+#endif
 }
 
 // ============================================================================
@@ -375,6 +425,10 @@ int CliManager::run() {
     }
 
     bool skipInteractive = (m_cmdline.netMode != NetMode::None);
+#if IMC_TEST_HARNESS
+    // --test-mode / --automation / --world 亦可跳过交互菜单直接进世界。
+    skipInteractive = skipInteractive || m_cmdline.quickStart;
+#endif
 
     while (true) {
         SessionConfig cfg;
@@ -410,9 +464,18 @@ int CliManager::run() {
                         worldName = "New World_" + std::to_string(suffix++);
                     }
                 }
-                std::random_device rd;
-                uint32_t lo = (uint32_t)rd(), hi = (uint32_t)rd();
-                seed = ((uint64_t)hi << 32) | lo;
+                bool seeded = false;
+#if IMC_TEST_HARNESS
+                if (m_cmdline.seedSet) {
+                    seed = m_cmdline.seed;
+                    seeded = true;
+                }
+#endif
+                if (!seeded) {
+                    std::random_device rd;
+                    uint32_t lo = (uint32_t)rd(), hi = (uint32_t)rd();
+                    seed = ((uint64_t)hi << 32) | lo;
+                }
                 isNewWorld = true;
                 std::cout << "[CLI] Quick start, world: \"" << worldName
                           << "\", seed: " << seed << std::endl;
@@ -458,6 +521,12 @@ int CliManager::run() {
         runWorldSafe(world);
 
         destroyWindow(window);
+
+#if IMC_TEST_HARNESS
+        // 自动化测试运行：世界结束（quit / 看门狗 / 崩溃）后直接退出进程，
+        // 不回到交互菜单，方便外部 harness 等待进程退出。
+        if (m_cmdline.exitAfterWorld) break;
+#endif
 
         skipInteractive = false;
         m_cmdline.netMode = NetMode::None;

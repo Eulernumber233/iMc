@@ -1,0 +1,28 @@
+{
+  "name": "case_case_wall_stripe",
+  "description": "用户现场: 近景侧面条纹",
+  "steps": [
+    {
+      "case": {
+        "name": "case_wall_stripe",
+        "settle_frames": 300,
+        "settle_sleep": 1.0,
+        "passes": [
+          "final",
+          "shadowvis",
+          "lighting",
+          "depth"
+        ],
+        "temporal_frames": 8
+      }
+    },
+    {
+      "assert": {
+        "fps_min": 100,
+        "not_black": true,
+        "no_gl_errors": true,
+        "max_temporal_std": 30
+      }
+    }
+  ]
+}

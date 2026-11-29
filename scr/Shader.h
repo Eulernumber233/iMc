@@ -4,13 +4,20 @@
 
 
 #include "core.h"
+#include <vector>
+#include <utility>
+#include <string>
+
+// 预定义宏
+using ShaderDefines = std::vector<std::pair<std::string, std::string>>;
 
 class Shader
 {
 public:
-    // 构造器读取并构建着色器
+    // 构造器读取并构建着色器。defines 可选（默认空）。
     Shader(const std::initializer_list<
-        std::pair<GLenum, const char*>>& shaders);
+        std::pair<GLenum, const char*>>& shaders,
+        const ShaderDefines& defines = {});
     ~Shader();
     // 使用/激活程序
     void use();
@@ -39,13 +46,18 @@ private:
     static int s_forceRecompileOverride;
 
     std::string readShaderSource(const std::string& filePath);
-    GLuint createShader(GLenum type, const std::string& filePath);
+    // 在 #version 行之后插入预定义宏（GLSL 要求 #version 是第一条有效语句）
+    static std::string injectDefines(const std::string& src, const ShaderDefines& defines);
+    GLuint createShader(GLenum type, const std::string& filePath,
+                        const ShaderDefines& defines);
     GLuint createProgram(std::vector<GLuint> shaders);
 
     // ---- Program Binary 磁盘缓存 ----
-    // 缓存文件名 = 本程序所有着色器路径拼接后的 FNV-1a 哈希（cache/shaders/<hash>.bin）
+    // 缓存文件名 = 所有着色器「路径 + 文件内容」+ 预定义宏拼接后的 FNV-1a 哈希
+    // （cache/shaders/<hash>.bin）。内容参与哈希，改源码自动失效旧缓存。
     std::string cachePathFor(const std::initializer_list<
-        std::pair<GLenum, const char*>>& shaders) const;
+        std::pair<GLenum, const char*>>& shaders,
+        const ShaderDefines& defines) const;
     // 命中并成功灌入 programID 返回 true；文件缺失/驱动变更/校验失败返回 false
     bool loadProgramBinary(const std::string& path);
     // 把当前已链接的 programID 取出二进制写入磁盘

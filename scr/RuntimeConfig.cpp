@@ -46,6 +46,12 @@ RuntimeConfig& RuntimeConfig::mutableInstance() {
     return cfg;
 }
 
+RuntimeConfig& RuntimeConfig::getMutable() {
+    // 确保默认值已从 JSON 加载（get() 内部完成首次加载 + 热重载注册）
+    get();
+    return mutableInstance();
+}
+
 const RuntimeConfig& RuntimeConfig::get() {
     static bool loaded = false;
     if (!loaded) {
@@ -94,6 +100,7 @@ void RuntimeConfig::loadFrom(const std::string& path) {
     if (root.isMember("verbose_texture_loading")) verboseTextureLoading = root["verbose_texture_loading"].asBool();
     if (root.isMember("verbose_shader_loading")) verboseShaderLoading = root["verbose_shader_loading"].asBool();
     if (root.isMember("force_recompile_shaders")) forceRecompileShaders = root["force_recompile_shaders"].asBool();
+    if (root.isMember("disable_temporal_effects")) disableTemporalEffects = root["disable_temporal_effects"].asBool();
     if (root.isMember("debug_mode")) debugMode = root["debug_mode"].asBool();
     if (root.isMember("auto_save_interval_sec")) autoSaveIntervalSec = root["auto_save_interval_sec"].asInt();
     if (root.isMember("retain_margin_chunks")) retainMarginChunks = root["retain_margin_chunks"].asInt();
@@ -116,12 +123,32 @@ void RuntimeConfig::loadFrom(const std::string& path) {
     if (root.isMember("ambient_night")) ambientNight = (float)root["ambient_night"].asDouble();
     if (root.isMember("sun_strength")) sunStrength = (float)root["sun_strength"].asDouble();
     if (root.isMember("time_scale")) timeScale = (float)root["time_scale"].asDouble();
+    if (root.isMember("start_time_hours")) startTimeHours = (float)root["start_time_hours"].asDouble();
     if (root.isMember("view_bob_enabled")) viewBobEnabled = root["view_bob_enabled"].asBool();
     if (root.isMember("view_bob_scale")) viewBobScale = (float)root["view_bob_scale"].asDouble();
     if (root.isMember("view_bob_run_scale")) viewBobRunScale = (float)root["view_bob_run_scale"].asDouble();
     if (root.isMember("disable_ime")) disableIme = root["disable_ime"].asBool();
     if (root.isMember("net_send_rate")) netSendRate = (float)root["net_send_rate"].asDouble();
     if (root.isMember("net_interp_delay")) netInterpDelay = (float)root["net_interp_delay"].asDouble();
+
+#if IMC_SHADOW_VSM
+    // VSM（M0：只需读入；页尺寸/池容量在 M1 起触发纹理重建）
+    if (root.isMember("shadow_mode")) shadowMode = root["shadow_mode"].asInt();
+    if (root.isMember("vsm_page_world")) vsmPageWorld = (float)root["vsm_page_world"].asDouble();
+    if (root.isMember("vsm_page_texels")) vsmPageTexels = root["vsm_page_texels"].asInt();
+    if (root.isMember("vsm_level_extent")) vsmLevelExtent = (float)root["vsm_level_extent"].asDouble();
+    if (root.isMember("vsm_pool_pages")) vsmPoolPages = root["vsm_pool_pages"].asInt();
+    if (root.isMember("vsm_depth_bias")) vsmDepthBias = (float)root["vsm_depth_bias"].asDouble();
+    if (root.isMember("vsm_debug_view")) vsmDebugView = root["vsm_debug_view"].asInt();
+    if (root.isMember("vsm_gpu_mark")) vsmGpuMark = root["vsm_gpu_mark"].asBool();
+    if (root.isMember("vsm_page_cache")) vsmPageCache = root["vsm_page_cache"].asBool();
+    if (root.isMember("vsm_page_retention_frames")) vsmPageRetentionFrames = root["vsm_page_retention_frames"].asInt();
+    if (root.isMember("vsm_sun_angle_step")) vsmSunAngleStep = (float)root["vsm_sun_angle_step"].asDouble();
+    if (root.isMember("vsm_page_dilation")) vsmPageDilation = root["vsm_page_dilation"].asInt();
+    if (root.isMember("vsm_clipmap_levels")) vsmClipmapLevels = root["vsm_clipmap_levels"].asInt();
+    if (root.isMember("vsm_light_size_world")) vsmLightSizeWorld = (float)root["vsm_light_size_world"].asDouble();
+    if (root.isMember("vsm_visibility_half_res")) vsmVisibilityHalfRes = root["vsm_visibility_half_res"].asBool();
+#endif
 
     std::cout << "[RuntimeConfig] loaded from " << path
               << " | render_radius=" << renderRadius

@@ -23,6 +23,8 @@
 #include <random>
 #include <cmath>
 #include <vector>
+#include <algorithm>
+#include <filesystem>
 BlockRenderer::BlockRenderer()
     : VAO(0), VBO(0), EBO(0) {
 
@@ -215,6 +217,26 @@ void BlockRenderer::renderDepth(GLuint indirectBuffer, int cmdCount,
     glBindVertexArray(0);
 }
 
+#if IMC_SHADOW_VSM
+void BlockRenderer::renderDepthRangeWithShader(Shader& depthShader, GLuint indirectBuffer,
+    int firstCmd, int cmdCount, const glm::mat4& lightSpaceMatrix)
+{
+    if (cmdCount <= 0 || indirectBuffer == 0) return;
+
+    depthShader.use();
+    depthShader.setMat4("lightSpaceMatrix", lightSpaceMatrix);
+
+    glBindVertexArray(VAO);
+    bindQuadTable();
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, indirectBuffer);
+    const GLsizei stride = (GLsizei)sizeof(DrawElementsIndirectCommand);
+    glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
+        (const void*)((size_t)firstCmd * stride), cmdCount, 0);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    glBindVertexArray(0);
+}
+#endif
+
 #ifdef IMC_BAKED_SECTION_MESH
 // 烘焙路径：每个可见 section 一条 glDrawElements。
 // 顶点流在 CPU 侧已经展开好（BakedVertex），shader 只做「section 原点 + 局部坐标」。
@@ -357,6 +379,12 @@ RenderSystem::RenderSystem(int screenWidth, int screenHeight)
 }
 
 RenderSystem::~RenderSystem() {
+#if IMC_SHADOW_VSM
+    if (m_testLights) m_testLights->shutdown();
+    m_testLights.reset();
+    if (m_vsm) m_vsm->shutdown();
+    m_vsm.reset();
+#endif
     destroyGBuffer();
     destroyTAATargets();
     destroyShadowVisTargets();
@@ -540,8 +568,10 @@ bool RenderSystem::initialize() {
         std::cerr << "Failed to create AO accum targets!" << std::endl;
         return false;
     }
-    // 时间比例初值从 RuntimeConfig 取（运行时可被 o/p 覆盖）
+    // 时间比例 / 初始世界时间从 RuntimeConfig 取（运行时可被 o/p、昼夜按键覆盖）
     m_timeScale = RuntimeConfig::get().timeScale;
+    m_worldTimeHours = glm::mod(RuntimeConfig::get().startTimeHours, 24.0f);
+    if (m_worldTimeHours < 0.0f) m_worldTimeHours += 24.0f;
 
     // TAA shader 纹理单元绑定（固定）
     m_taaShader.use();
@@ -553,6 +583,26 @@ bool RenderSystem::initialize() {
     // 方块物品立方体：缓存清空（VAO 不跨上下文）+ 生成等距 UI 图标
     BlockItemModelCache::instance().clear();
     generateBlockIcons();
+
+#if IMC_SHADOW_VSM
+    // ---- VSM 移植 M0：测试台初始化 ----
+    // 程序化球体 VAO + 自发光/ gizmo 着色器；默认发光球在首帧按相机朝向摆放。
+    m_testLights = std::make_unique<TestLightScene>();
+    if (!m_testLights->initialize()) {
+        std::cerr << "Failed to initialize TestLightScene!" << std::endl;
+        return false;
+    }
+    // DebugUI 面板上下文：RuntimeConfig（就地改参数）+ 测试实体场景
+    m_shadowDebugCtx.runtime = &RuntimeConfig::getMutable();
+    m_shadowDebugCtx.testLights = m_testLights.get();
+
+    // M1：单层方向光 VSM（资源在首次 render 时按 RuntimeConfig 创建/重建）
+    m_vsm = std::make_unique<VirtualShadowMap>();
+    if (!m_vsm->initialize()) {
+        std::cerr << "Failed to initialize VirtualShadowMap!" << std::endl;
+        return false;
+    }
+#endif
 
     return true;
 }
@@ -998,6 +1048,32 @@ bool RenderSystem::createShadowVisTargets() {
         return false;
     }
 
+    // VSM 半分辨率可见度目标：PCSS 每像素 8 blocker + 8 bilinear filter 次池采样，
+    // 是全屏 pass 里最重的一段。半分辨率（宽高各 1/2）把像素填充降到 1/4，
+    // 之后用硬件双线性 blit 放大回全分辨率 m_shadowVisCurr，下游完全无感。
+    // 软阴影可见度本身是低频信号，半分辨率 + 双线性放大的画质损失可忽略。
+    {
+        // 加括号防止 windows.h 的 max 宏展开：std::max 会被当成 std::(...)。
+        const int halfW = (std::max)(1, m_screenWidth / 2);
+        const int halfH = (std::max)(1, m_screenHeight / 2);
+        glGenFramebuffers(1, &m_vsmVisHalfFBO);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_vsmVisHalfFBO);
+        glGenTextures(1, &m_vsmVisHalfTex);
+        glBindTexture(GL_TEXTURE_2D, m_vsmVisHalfTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, halfW, halfH, 0, GL_RED, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_vsmVisHalfTex, 0);
+        GLuint a[1] = { GL_COLOR_ATTACHMENT0 }; glDrawBuffers(1, a);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            std::cerr << "VSM half-res visibility FBO not complete!" << std::endl;
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return false;
+        }
+    }
+
     // 累积 ping-pong
     for (int i = 0; i < 2; ++i) {
         glGenFramebuffers(1, &m_shadowAccumFBO[i]);
@@ -1270,6 +1346,21 @@ void RenderSystem::render(const ChunkManager& chunkManager,
     PROFILE_SCOPE("RenderSystem::render");
     m_currentTime += deltaTime;
 
+    // 逐帧统计计数
+    m_drawCalls = 0;
+    m_totalInstances = 0;
+
+    // 时域效果总开关
+    const RuntimeConfig& frameCfg = RuntimeConfig::get();
+    const bool temporal = !frameCfg.disableTemporalEffects;
+    if (temporal != m_temporalEnabledPrev) {
+        m_taaHistoryValid    = false;
+        m_aoAccumValid       = false;
+        m_shadowAccumValid   = false;
+        m_temporalEnabledPrev = temporal;
+    }
+    const bool useTaa = m_taaEnabled && temporal;
+
     // 更新光源位置（含日出/日落平滑过渡强度 m_sunIntensity）
     move_DirLight(deltaTime);
 
@@ -1285,12 +1376,12 @@ void RenderSystem::render(const ChunkManager& chunkManager,
     // 让每帧采样落在像素内不同位置，多帧累积等效超采样。
     // projection（未抖动）保留给 HBAO（AO 不应吃几何 jitter）与 motion vector 反算。
     glm::mat4 jitteredProj = projection;
-    if (m_taaEnabled) {
+    if (useTaa) {
         glm::vec2 jitterNDC = haltonJitterNDC(m_frameIndex, m_screenWidth, m_screenHeight);
         jitteredProj[2][0] += jitterNDC.x;   // 列主序 m[col][row]，平移作用于裁剪空间 xy
         jitteredProj[2][1] += jitterNDC.y;
     }
-    const glm::mat4& geoProj = m_taaEnabled ? jitteredProj : projection;
+    const glm::mat4& geoProj = useTaa ? jitteredProj : projection;
 
     // 几何通道：渲染方块到 G-Buffer（抖动投影）
     { PROFILE_SCOPE("geometryPass"); geometryPass(chunkManager, view, geoProj); }
@@ -1299,18 +1390,109 @@ void RenderSystem::render(const ChunkManager& chunkManager,
     // jitter 是全屏统一的亚像素平移，不会给 AO 引入偏置。
     // 流程：单帧 HBAO（noisy）→ 时域累积（motion vector 重投影，与 TAA 同一套）→ 轻量 blur。
     { PROFILE_SCOPE("hbaoPass"); hbaoPass(view, geoProj); }
-    {
+    if (temporal) {
         PROFILE_SCOPE("aoAccumulatePass");
         glm::mat4 invViewProj = glm::inverse(projection * view);  // 未抖动，与 TAA 一致
         aoAccumulatePass(invViewProj, m_prevViewProj);
     }
-    { PROFILE_SCOPE("hbaoBlurPass"); hbaoBlurPass(); }
+    { PROFILE_SCOPE("hbaoBlurPass"); hbaoBlurPass(temporal); }
 
-    // 阴影映射（CSM：逐级联算光锥 + 渲染深度到 m_csmDepth 各 layer）。
-    // 级联子视锥切分用未抖动的相机 projection（jitter 是亚像素平移，不影响切分）。
+    // 阴影映射（CSM 或 VSM，运行时由 shadow_mode 切换）
+#if IMC_SHADOW_VSM
+    if (RuntimeConfig::get().shadowMode == 1 && m_vsm) {
+        // 面板「Rebuild VSM」→ 下一帧重建页池/页表纹理
+        if (m_shadowDebugCtx.vsmRebuildRequested) {
+            m_vsm->markDirty();
+            m_shadowDebugCtx.vsmRebuildRequested = false;
+        }
+        PROFILE_SCOPE("vsmRender");
+
+        // 玩家模型作为动态 caster 并在每张脏页的 pageVP 下调用深度绘制回调
+        std::vector<ShadowGeometryChange> dynamicBounds;
+        if (player && player->shouldRenderOwnModel()) {
+            glm::vec3 foot = player->getModelFootPosition();
+            ShadowGeometryChange b;
+            b.min = foot - glm::vec3(0.4f, 0.0f, 0.4f);
+            b.max = foot + glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING + 0.1f, 0.4f);
+            dynamicBounds.push_back(b);
+        }
+        if (netManager && netManager->isConnected()) {
+            const auto& players = netManager->getPlayers();
+            uint16_t localId = netManager->getLocalPlayerId();
+            for (const auto& [id, rp] : players) {
+                if (id == localId) continue;
+                glm::vec3 pos = rp->getRenderPosition();
+                if (pos.x == 0.0f && pos.y == 0.0f && pos.z == 0.0f) continue;
+                ShadowGeometryChange b;
+                b.min = pos - glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f, 0.4f);
+                b.max = pos + glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f, 0.4f);
+                dynamicBounds.push_back(b);
+            }
+        }
+        m_vsm->setExtraShadowCasters(
+            [this, player, netManager](const glm::mat4& vp) {
+                drawPlayerShadowCasters(vp, player, netManager);
+            },
+            dynamicBounds);
+
+        m_vsm->render(chunkManager, m_blockRenderer, camera->Position,
+                      view, projection, geoProj, m_depthTexture, m_gNormal,
+                      m_screenWidth, m_screenHeight,
+                      glm::normalize(lightDir), m_sunIntensity);
+
+        const VirtualShadowMap::Stats& vs = m_vsm->stats();
+        m_shadowDebugCtx.pagesRequested = vs.pagesRequested;
+        m_shadowDebugCtx.pagesFrustum   = vs.pagesFrustum;
+        m_shadowDebugCtx.pagesReused    = vs.pagesReused;
+        m_shadowDebugCtx.pagesAllocated = vs.pagesAllocated;
+        m_shadowDebugCtx.pagesEvicted   = vs.pagesEvicted;
+        m_shadowDebugCtx.pagesRendered  = vs.pagesRendered;
+        m_shadowDebugCtx.poolUsed       = vs.poolUsed;
+        m_shadowDebugCtx.overflowPages  = vs.overflowPages;
+        m_shadowDebugCtx.drawCalls      = vs.drawCalls;
+        m_shadowDebugCtx.cacheHitRate   = vs.cacheHitRate;
+
+        const int levels = m_vsm->levelCount() < IMC_VSM_MAX_LEVELS
+                         ? m_vsm->levelCount() : IMC_VSM_MAX_LEVELS;
+        m_shadowDebugCtx.vsmLevelCount = levels;
+        m_shadowDebugCtx.vsmPagesPerAxis = m_vsm->pagesPerAxis();
+        for (int i = 0; i < IMC_VSM_MAX_LEVELS; ++i) {
+            if (i < levels) {
+                const VirtualShadowMap::Stats& ls = m_vsm->levelStats(i);
+                m_shadowDebugCtx.levelRequested[i] = ls.pagesRequested;
+                m_shadowDebugCtx.levelReused[i]    = ls.pagesReused;
+                m_shadowDebugCtx.levelRendered[i]  = ls.pagesRendered;
+            } else {
+                m_shadowDebugCtx.levelRequested[i] = 0;
+                m_shadowDebugCtx.levelReused[i]    = 0;
+                m_shadowDebugCtx.levelRendered[i]  = 0;
+            }
+        }
+    } else
+#endif
     {
         PROFILE_SCOPE("sunShineShadowMap");
         sunShineShadowMap(chunkManager, camera, view, projection, player, netManager);
+#if IMC_SHADOW_VSM
+        // 回到 CSM 时清空 VSM 统计，避免面板显示上一帧的旧值
+        m_shadowDebugCtx.pagesRequested = 0;
+        m_shadowDebugCtx.pagesFrustum   = 0;
+        m_shadowDebugCtx.pagesReused    = 0;
+        m_shadowDebugCtx.pagesAllocated = 0;
+        m_shadowDebugCtx.pagesEvicted   = 0;
+        m_shadowDebugCtx.pagesRendered  = 0;
+        m_shadowDebugCtx.poolUsed       = 0;
+        m_shadowDebugCtx.overflowPages  = 0;
+        m_shadowDebugCtx.drawCalls      = 0;
+        m_shadowDebugCtx.cacheHitRate   = 0.0f;
+        m_shadowDebugCtx.vsmLevelCount  = 0;
+        m_shadowDebugCtx.vsmPagesPerAxis = 0;
+        for (int i = 0; i < IMC_VSM_MAX_LEVELS; ++i) {
+            m_shadowDebugCtx.levelRequested[i] = 0;
+            m_shadowDebugCtx.levelReused[i]    = 0;
+            m_shadowDebugCtx.levelRendered[i]  = 0;
+        }
+#endif
     }
 
     // 3.5 阴影可见度（单帧 PCSS，按视距选级联）+ 时域累积。
@@ -1321,7 +1503,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
         PROFILE_SCOPE("shadowVisibilityPass");
         shadowVisibilityPass(view, geoProj);
     }
-    {
+    if (temporal) {
         PROFILE_SCOPE("shadowAccumulatePass");
         // 与 TAA 同一套：未抖动 viewProj 的逆做 motion vector（jitter < 1px，误差可忽略）
         glm::mat4 invViewProj = glm::inverse(projection * view);
@@ -1330,7 +1512,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
 
     // 4. 光照通道：计算结果到 lightingFBO（读取累积后的阴影可见度）
     //    深度由 geoProj（抖动）写入，故位置重建必须用同一 geoProj 的逆，否则世界坐标有偏移
-    { PROFILE_SCOPE("lightingPass"); lightingPass(camera, view, geoProj, chunkManager); }
+    { PROFILE_SCOPE("lightingPass"); lightingPass(camera, view, geoProj, chunkManager, temporal); }
 
     // 5. 将光照颜色复制到合成 FBO
     //    深度无需 blit：compositeFBO 直接共享 G-Buffer 的深度纹理
@@ -1365,6 +1547,27 @@ void RenderSystem::render(const ChunkManager& chunkManager,
         renderDroppedItems(view, geoProj, droppedItems);
     }
 
+#if IMC_SHADOW_VSM
+    // 6.1.5 测试实体球体（VSM 移植 M0）：composite FBO 上已有场景深度，
+    //       自发光球写深度、点光 gizmo 半透明且不写深度（函数内部严格恢复状态）。
+    if (m_testLights) {
+        // 默认发光球：首帧摆到玩家前方 6 m、离地 3 m（眼高相对脚底 1.12 m）
+        if (!m_testLightDefaultPlaced) {
+            m_testLights->placeDefaultLight(camera->Position, camera->Front);
+            m_testLightDefaultPlaced = true;
+        }
+        // 面板「Add」实体的出生点：相机前方 6 m、离地 3 m
+        glm::vec3 fwd(camera->Front.x, 0.0f, camera->Front.z);
+        if (glm::dot(fwd, fwd) < 1e-6f) fwd = glm::vec3(0.0f, 0.0f, -1.0f);
+        fwd = glm::normalize(fwd);
+        m_shadowDebugCtx.spawnPos = camera->Position + fwd * 6.0f;
+        m_shadowDebugCtx.spawnPos.y = camera->Position.y - 1.12f + 3.0f;
+
+        PROFILE_SCOPE("render.testLights");
+        drawTestLights(view, geoProj);
+    }
+#endif
+
     // 6.2 渲染粒子（半透明，深度测试开启，深度写入关闭）
     // 确保粒子系统内部已设置 glDepthMask(GL_FALSE)
     glEnable(GL_BLEND);
@@ -1380,18 +1583,22 @@ void RenderSystem::render(const ChunkManager& chunkManager,
     // 7. TAA resolve：对当前帧合成色（含场景+模型+粒子+选中框，不含 UI）做时域累积。
     //    结果写入 m_taaHistory[m_taaCurrIdx]，既是显示源也是下一帧的历史。
     glm::mat4 currViewProj = projection * view;          // 未抖动，用于 motion vector
-    if (m_taaEnabled) {
+    if (useTaa) {
         glm::mat4 invViewProj = glm::inverse(currViewProj);
         { PROFILE_SCOPE("taaResolvePass"); taaResolvePass(invViewProj, m_prevViewProj); }
 
         // 8. 把 TAA 结果复制到默认帧缓冲
+        m_lastFinalFBO = m_taaFBO[m_taaCurrIdx];
+        m_lastFinalColorTex = m_taaHistory[m_taaCurrIdx];
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m_taaFBO[m_taaCurrIdx]);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
         glBlitFramebuffer(0, 0, m_screenWidth, m_screenHeight,
             0, 0, m_screenWidth, m_screenHeight,
             GL_COLOR_BUFFER_BIT, GL_LINEAR);
     } else {
-        // TAA 关闭：直接把合成色上屏
+        // TAA 关闭（或时域效果被测试开关禁用）：直接把合成色上屏
+        m_lastFinalFBO = m_compositeFBO;
+        m_lastFinalColorTex = m_compositeColor;
         glBindFramebuffer(GL_READ_FRAMEBUFFER, m_compositeFBO);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
         glBlitFramebuffer(0, 0, m_screenWidth, m_screenHeight,
@@ -1411,17 +1618,21 @@ void RenderSystem::render(const ChunkManager& chunkManager,
 
     // 10. 帧末更新 TAA 时域状态
     m_prevViewProj   = currViewProj;     // 下一帧 motion vector 用本帧未抖动 viewProj
-    m_taaHistoryValid = true;            // 本帧已写入历史，下一帧可用
-    m_taaCurrIdx     ^= 1;               // ping-pong 翻转
 
-    // 阴影时域累积状态：本帧累积已写入 m_shadowAccum[curr]（lightingPass 已读取），
-    // 翻转后下一帧把它当历史。先标 valid 再翻转。
-    m_shadowAccumValid   = true;
-    m_shadowAccumCurrIdx ^= 1;
+    // 时域累积状态只在启用时推进；关闭时保留旧索引/有效性，重新开启会先置 invalid。
+    if (temporal) {
+        m_taaHistoryValid = true;            // 本帧已写入历史，下一帧可用
+        m_taaCurrIdx     ^= 1;               // ping-pong 翻转
 
-    // AO 时域累积状态：同理（本帧累积已被 hbaoBlurPass 读取）
-    m_aoAccumValid   = true;
-    m_aoAccumCurrIdx ^= 1;
+        // 阴影时域累积状态：本帧累积已写入 m_shadowAccum[curr]（lightingPass 已读取），
+        // 翻转后下一帧把它当历史。先标 valid 再翻转。
+        m_shadowAccumValid   = true;
+        m_shadowAccumCurrIdx ^= 1;
+
+        // AO 时域累积状态：同理（本帧累积已被 hbaoBlurPass 读取）
+        m_aoAccumValid   = true;
+        m_aoAccumCurrIdx ^= 1;
+    }
 
     m_frameIndex++;
 
@@ -1430,6 +1641,16 @@ void RenderSystem::render(const ChunkManager& chunkManager,
 }
 
 void RenderSystem::renderOutlines(const glm::mat4& view, const glm::mat4& projection) {
+    // 测试确定性：disable_temporal_effects 时关闭选中框的脉冲缩放。
+    // 脉冲按 uTime 每帧改变轮廓大小；截图间隔较大时，黑色线段像素会在
+    // 亮/暗两侧翻转，在时域方差里形成尖峰（实测 stripe_ground_csm max_std≈97）。
+    // 该模式本就承诺「同一相机位姿多帧截图完全一致」，故此处冻结动画。
+    const bool freezePulse = RuntimeConfig::get().disableTemporalEffects;
+    if (m_outlineRenderer.getConfig().enablePulse == freezePulse) {
+        BlockOutlineRenderer::OutlineConfig cfg = m_outlineRenderer.getConfig();
+        cfg.enablePulse = !freezePulse;
+        m_outlineRenderer.setConfig(cfg);
+    }
     // 遮挡交由 compositeFBO 的深度附件做硬件深度测试，无需再传入深度纹理。
     m_outlineRenderer.updateTime(m_currentTime);
     m_outlineRenderer.render(m_selectedBlockPos, view, projection, m_currentTime);
@@ -1567,13 +1788,14 @@ void RenderSystem::aoAccumulatePass(const glm::mat4& invViewProj, const glm::mat
 }
 
 // 累积后的 AO 再过一遍轻量空间 blur → m_hbaoColorBufferBlur（清理时域累积的残留颗粒）。
-void RenderSystem::hbaoBlurPass()
+void RenderSystem::hbaoBlurPass(bool useAccum)
 {
     glBindFramebuffer(GL_FRAMEBUFFER, m_hbaoBlurFBO);
     glClear(GL_COLOR_BUFFER_BIT);
     m_hbaoBlurShader.use();
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, m_aoAccum[m_aoAccumCurrIdx]);  // 累积后的 AO
+    // 正常：累积后的 AO；时域效果关闭：直接模糊单帧 HBAO，保证每帧结果独立。
+    glBindTexture(GL_TEXTURE_2D, useAccum ? m_aoAccum[m_aoAccumCurrIdx] : m_hbaoColorBuffer);
     RenderQuad();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -1822,6 +2044,27 @@ void RenderSystem::sunShineShadowMap(const ChunkManager& chunkManager, const std
 // 单帧噪声大，由 shadowAccumulatePass 跨帧累积降噪。
 void RenderSystem::shadowVisibilityPass(const glm::mat4& view, const glm::mat4& projection)
 {
+    // 测试确定性：disable_temporal_effects 时冻结噪声帧序号（始终用 0）。
+    // 可见度着色器按 frameIndex 旋转蓝噪声采样盘；不冻结的话，即使相机静止，
+    // 每帧也会得到不同的 PCSS 抽样结果，时域方差被逐帧旋转噪声主导。
+    // 这与 RenderSystem::render 的约定一致：该模式下同一相机位姿多帧截图应完全一致。
+    const unsigned visFrame =
+        RuntimeConfig::get().disableTemporalEffects ? 0u : m_frameIndex;
+#if IMC_SHADOW_VSM
+    // VSM：同一张 m_shadowVisCurr（R8），下游 shadow_accumulate / deferred_lighting 不变。
+    if (RuntimeConfig::get().shadowMode == 1 && m_vsm) {
+        PROFILE_SCOPE("vsmVisibility");
+        const glm::vec3 viewPos = glm::vec3(glm::inverse(view)[3]);
+        m_vsm->visibilityPass(m_depthTexture, m_gNormal, m_blueNoiseTex,
+                              m_blueNoiseSize, visFrame,
+                              glm::normalize(lightDir), m_sunIntensity, viewPos,
+                              view, projection,
+                              m_shadowVisFBO, m_screenWidth, m_screenHeight,
+                              m_screenQuadVAO);
+        return;
+    }
+#endif
+
     glBindFramebuffer(GL_FRAMEBUFFER, m_shadowVisFBO);
     glViewport(0, 0, m_screenWidth, m_screenHeight);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -1866,7 +2109,7 @@ void RenderSystem::shadowVisibilityPass(const glm::mat4& view, const glm::mat4& 
     m_shadowVisShader.setFloat("uRefWorldExtent", m_cascadeWorldExtent[cascadeCount - 1]);
 
     m_shadowVisShader.setInt("blueNoiseSize", m_blueNoiseSize);
-    m_shadowVisShader.setInt("frameIndex", (int)m_frameIndex);
+    m_shadowVisShader.setInt("frameIndex", (int)visFrame);
     m_shadowVisShader.setInt("uBlockerSamples", rc.shadowBlockerSamples);
     m_shadowVisShader.setInt("uFilterSamples", rc.shadowFilterSamples);
     m_shadowVisShader.setFloat("uLightSizeUV", rc.shadowLightSize);
@@ -1912,7 +2155,7 @@ void RenderSystem::shadowAccumulatePass(const glm::mat4& invViewProj, const glm:
 
 void RenderSystem::lightingPass(const std::shared_ptr<Camera>camera
     , const glm::mat4& view, const glm::mat4& projection,
-    const ChunkManager& chunkManager) {
+    const ChunkManager& chunkManager, bool useShadowAccum) {
     glBindFramebuffer(GL_FRAMEBUFFER, m_lightingFBO);
     glViewport(0, 0, m_screenWidth, m_screenHeight);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -1933,7 +2176,8 @@ void RenderSystem::lightingPass(const std::shared_ptr<Camera>camera
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_2D, m_hbaoColorBufferBlur);
     glActiveTexture(GL_TEXTURE5);
-    glBindTexture(GL_TEXTURE_2D, m_shadowAccum[m_shadowAccumCurrIdx]); // 时域累积后的阴影可见度
+    // 正常：时域累积后的阴影可见度；测试关闭时域时：直接读单帧可见度。
+    glBindTexture(GL_TEXTURE_2D, useShadowAccum ? m_shadowAccum[m_shadowAccumCurrIdx] : m_shadowVisCurr);
 
     // ── 绑定光照缓存 SSBO ──────────────────────────────────────────
     chunkManager.bindLightSSBOs();
@@ -1977,11 +2221,74 @@ void RenderSystem::lightingPass(const std::shared_ptr<Camera>camera
     float aoStrength = glm::mix(rc.aoNightStrength, 1.0f, m_sunIntensity);
     m_deferredLightingShader.setFloat("aoStrength", aoStrength);
 
+#if IMC_SHADOW_VSM
+    // ---- VSM 移植 M0：测试点光（最多 4 个，无阴影项）----
+    // 衰减 (1 - d²/r²)² 在 deferred_lighting.frag 里计算；M5 再乘点光 VSM 阴影。
+    {
+        int pointLightCount = 0;
+        if (m_testLights) {
+            glm::vec3 pos[IMC_MAX_POINT_LIGHTS], col[IMC_MAX_POINT_LIGHTS];
+            float radius[IMC_MAX_POINT_LIGHTS], intensity[IMC_MAX_POINT_LIGHTS];
+            pointLightCount = m_testLights->packPointLights(pos, col, radius, intensity);
+            for (int i = 0; i < pointLightCount; ++i) {
+                const std::string idx = "[" + std::to_string(i) + "]";
+                m_deferredLightingShader.setVec3("uPointLightPos" + idx, pos[i]);
+                m_deferredLightingShader.setVec3("uPointLightColor" + idx, col[i]);
+                m_deferredLightingShader.setFloat("uPointLightRadius" + idx, radius[i]);
+                m_deferredLightingShader.setFloat("uPointLightIntensity" + idx, intensity[i]);
+            }
+        }
+        m_deferredLightingShader.setInt("uPointLightCount", pointLightCount);
+    }
+#endif
+
     RenderQuad();
 
     glEnable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
+
+#if IMC_SHADOW_VSM
+// VSM 页渲染的额外 caster TODO 每页桶里有dycast就要绘制所有cast吗？及dycast在这里似乎没做区分
+void RenderSystem::drawPlayerShadowCasters(const glm::mat4& lightVP,
+                                           Player* player, NetManager* netManager) {
+    m_modelDepthShader.use();
+    m_modelDepthShader.setMat4("lightSpaceMatrix", lightVP);
+
+    if (player && player->shouldRenderOwnModel()) {
+        PlayerModel* pm = player->getModel();
+        if (pm) {
+            pm->drawPosed(m_modelDepthShader,
+                player->getModelFootPosition(), player->getPose());
+        }
+    }
+
+    if (netManager && netManager->isConnected()) {
+        const auto& players = netManager->getPlayers();
+        const uint16_t localId = netManager->getLocalPlayerId();
+        for (const auto& [id, rp] : players) {
+            if (id == localId) continue;
+            glm::vec3 pos = rp->getRenderPosition();
+            if (pos.x == 0.0f && pos.y == 0.0f && pos.z == 0.0f) continue;
+            glm::vec3 footPos = pos;
+            footPos.y -= PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f;
+            m_remotePlayerModel.drawPosed(m_modelDepthShader,
+                footPos, rp->animator.getPose());
+        }
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// 测试实体球体（VSM 移植 M0）。调用点：render() 的前向 pass（composite FBO，
+// 场景深度已由 G-Buffer 共享）。TestLightScene::drawEmissive 内部按 GL 状态约定
+// 自行保存/恢复深度测试、深度写入、剔除与混合状态。
+void RenderSystem::drawTestLights(const glm::mat4& view, const glm::mat4& projection) {
+    if (!m_testLights) return;
+    m_testLights->drawEmissive(view, projection);
+}
+#endif
 
 void RenderSystem::renderDroppedItems(const glm::mat4& view, const glm::mat4& projection,
     DroppedItemManager* items)
@@ -2501,3 +2808,165 @@ void RenderSystem::renderModel_test(const std::shared_ptr<Camera> camera,
     spyglass.Draw(m_modeShader);
 
 }
+#if IMC_TEST_HARNESS
+// ─────────────────────────────────────────────────────────────
+// 自动化测试：把 FBO 附件读回为 PPM（P6），供外部 harness 转 PNG/分析。
+// ─────────────────────────────────────────────────────────────
+namespace {
+bool readTextureToPPM(GLuint tex, GLuint fbo, GLenum attachment, bool isDepth,
+                      int width, int height, const std::string& path, std::string* err) {
+    if (tex == 0 || fbo == 0) {
+        if (err) *err = "texture/framebuffer not available";
+        return false;
+    }
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // path 来自 JSON（UTF-8）。必须用 u8path 转成宽路径，否则 MSVC 会按
+    // 系统 ANSI 代码页解释 UTF-8 字节，导致含中文的目录被写成乱码路径。
+    fs::path out = fs::u8path(path);
+    if (out.has_parent_path()) fs::create_directories(out.parent_path(), ec);
+
+    glBindTexture(GL_TEXTURE_2D, tex);
+    GLint internal = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &internal);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    const bool isFloat = (internal == GL_RGBA16F || internal == GL_RGBA32F ||
+                          internal == GL_R16F || internal == GL_R32F ||
+                          internal == GL_RG16F || internal == GL_RG32F ||
+                          internal == GL_RGB16F || internal == GL_RGB32F);
+    const bool isSingle = (internal == GL_R8 || internal == GL_R16 || internal == GL_R16F ||
+                           internal == GL_R32F || internal == GL_RED);
+
+    GLint prevReadFbo = 0, prevReadBuf = 0, prevPack = 4;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+    glGetIntegerv(GL_READ_BUFFER, &prevReadBuf);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &prevPack);
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+    if (!isDepth) glReadBuffer(attachment);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glFinish();   // 测试路径：接受一次同步等待，换取确定性的截图内容
+
+    std::vector<unsigned char> rgb((size_t)width * (size_t)height * 3, 0);
+    bool ok = true;
+
+    if (isDepth) {
+        std::vector<float> depth((size_t)width * (size_t)height, 1.0f);
+        glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
+        for (size_t i = 0; i < depth.size(); ++i) {
+            float d = glm::clamp(depth[i], 0.0f, 1.0f);
+            // 近亮远暗；开 4 次方根把远处压扁的深度拉开，便于肉眼/模型观察地形轮廓。
+            unsigned char v = (unsigned char)(255.0f * std::pow(1.0f - d, 0.25f));
+            rgb[i * 3 + 0] = rgb[i * 3 + 1] = rgb[i * 3 + 2] = v;
+        }
+    } else if (isFloat) {
+        const GLenum fmt = isSingle ? GL_RED : GL_RGBA;
+        const int n = isSingle ? 1 : 4;
+        std::vector<float> pix((size_t)width * (size_t)height * (size_t)n, 0.0f);
+        glReadPixels(0, 0, width, height, fmt, GL_FLOAT, pix.data());
+        auto to8 = [](float v) {
+            v = glm::clamp(v, 0.0f, 1.0f);
+            v = std::pow(v, 1.0f / 2.2f);   // 线性 → 近似 sRGB，便于肉眼/模型观察
+            return (unsigned char)(v * 255.0f + 0.5f);
+        };
+        for (size_t i = 0; i < (size_t)width * (size_t)height; ++i) {
+            float r = pix[i * n + 0];
+            float g = isSingle ? r : pix[i * n + 1];
+            float b = isSingle ? r : pix[i * n + 2];
+            rgb[i * 3 + 0] = to8(r);
+            rgb[i * 3 + 1] = to8(g);
+            rgb[i * 3 + 2] = to8(b);
+        }
+    } else {
+        const GLenum fmt = isSingle ? GL_RED : GL_RGBA;
+        const int n = isSingle ? 1 : 4;
+        std::vector<unsigned char> pix((size_t)width * (size_t)height * (size_t)n, 0);
+        glReadPixels(0, 0, width, height, fmt, GL_UNSIGNED_BYTE, pix.data());
+        for (size_t i = 0; i < (size_t)width * (size_t)height; ++i) {
+            unsigned char r = pix[i * n + 0];
+            unsigned char g = isSingle ? r : pix[i * n + 1];
+            unsigned char b = isSingle ? r : pix[i * n + 2];
+            rgb[i * 3 + 0] = r;
+            rgb[i * 3 + 1] = g;
+            rgb[i * 3 + 2] = b;
+        }
+    }
+
+    GLenum glErr = glGetError();
+    if (glErr != GL_NO_ERROR) {
+        ok = false;
+        if (err) *err = "glReadPixels error " + std::to_string((int)glErr);
+    }
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevReadFbo);
+    glReadBuffer((GLenum)prevReadBuf);
+    glPixelStorei(GL_PACK_ALIGNMENT, prevPack);
+
+    if (!ok) return false;
+
+    std::ofstream f(out, std::ios::binary);
+    if (!f) {
+        if (err) *err = "cannot open " + path;
+        return false;
+    }
+    f << "P6\n" << width << " " << height << "\n255\n";
+    // OpenGL 原点在左下；PPM 行序从上到下，逐行翻转。
+    for (int y = height - 1; y >= 0; --y) {
+        f.write((const char*)&rgb[(size_t)y * (size_t)width * 3],
+                (std::streamsize)width * 3);
+    }
+    return true;
+}
+} // namespace
+
+bool RenderSystem::capturePassToPPM(const std::string& pass, const std::string& path,
+                                    std::string* err) {
+    GLuint fbo = 0, tex = 0;
+    GLenum attachment = GL_COLOR_ATTACHMENT0;
+    bool isDepth = false;
+
+    if (pass == "final") {
+        fbo = m_lastFinalFBO; tex = m_lastFinalColorTex;
+    } else if (pass == "lighting") {
+        fbo = m_lightingFBO; tex = m_lightingColorTexture;
+    } else if (pass == "position") {
+        fbo = m_gBuffer; tex = m_gPosition; attachment = GL_COLOR_ATTACHMENT0;
+    } else if (pass == "normal") {
+        fbo = m_gBuffer; tex = m_gNormal; attachment = GL_COLOR_ATTACHMENT1;
+    } else if (pass == "albedo") {
+        fbo = m_gBuffer; tex = m_gAlbedo; attachment = GL_COLOR_ATTACHMENT2;
+    } else if (pass == "properties") {
+        fbo = m_gBuffer; tex = m_gProperties; attachment = GL_COLOR_ATTACHMENT3;
+    } else if (pass == "depth") {
+        fbo = m_gBuffer; tex = m_depthTexture; attachment = GL_DEPTH_ATTACHMENT; isDepth = true;
+    } else if (pass == "shadowvis") {
+        fbo = m_shadowVisFBO; tex = m_shadowVisCurr;
+    } else if (pass == "ao") {
+        fbo = m_hbaoBlurFBO; tex = m_hbaoColorBufferBlur;
+    } else {
+        if (err) *err = "unknown pass: " + pass;
+        return false;
+    }
+
+    return readTextureToPPM(tex, fbo, attachment, isDepth,
+                            m_screenWidth, m_screenHeight, path, err);
+}
+
+bool RenderSystem::dumpVsmState(const std::string& path) {
+#if IMC_SHADOW_VSM
+    if (!m_vsm) return false;
+    return m_vsm->dumpStateJson(path);
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+void RenderSystem::requestVsmRebuild() {
+#if IMC_SHADOW_VSM
+    m_shadowDebugCtx.vsmRebuildRequested = true;
+#endif
+}
+#endif // IMC_TEST_HARNESS

@@ -9,9 +9,15 @@
 
 #include "item/HeldDisplayRegistry.h"
 #include "item/ItemDefinition.h"
+#include "RuntimeConfig.h"
+
+#if IMC_SHADOW_VSM
+#include "render/TestLights.h"
+#endif
 
 #include <sstream>
 #include <iostream>
+#include <cstdio>
 
 DebugUI::~DebugUI() {
     shutdown();
@@ -74,6 +80,15 @@ void DebugUI::buildPanels(const ItemDefinition* heldDef) {
     ImGui::TextUnformatted("held_display live tuning: drag values, applies instantly");
     ImGui::Separator();
 
+    if (ImGui::CollapsingHeader("Temporal effects (test determinism)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        RuntimeConfig& rc = RuntimeConfig::getMutable();
+        ImGui::Checkbox("Disable TAA + AO accumulation + shadow accumulation",
+                        &rc.disableTemporalEffects);
+        ImGui::TextDisabled("On: single-frame AO/shadow/TAA (no history).");
+        ImGui::TextDisabled("Screenshots become deterministic across runs.");
+    }
+    ImGui::Separator();
+
     if (ImGui::CollapsingHeader("First-person arm", ImGuiTreeNodeFlags_DefaultOpen)) {
         FirstPersonHandConfig& a = reg.armMutable();
         ImGui::DragFloat3("offset", &a.offset.x, 0.005f);
@@ -114,6 +129,11 @@ void DebugUI::buildPanels(const ItemDefinition* heldDef) {
         }
     }
 
+#if IMC_SHADOW_VSM
+    // 「Shadow / VSM」面板：模式、参数、统计、测试实体（M0）
+    buildShadowPanel();
+#endif
+
     ImGui::Separator();
     if (ImGui::Button("Print values to console (JSON)")) {
         printValuesToConsole(heldDef);
@@ -124,6 +144,127 @@ void DebugUI::buildPanels(const ItemDefinition* heldDef) {
 
     ImGui::End();
 }
+
+#if IMC_SHADOW_VSM
+// ── 「Shadow / VSM」面板（M0）────────────────────────────────
+// M0 只提供开关、参数与测试实体；VSM 本身（页表/页渲染）在 M1 才实现，
+// 因此这里选 VSM 只是记录配置 + 打日志，渲染仍走 CSM。
+void DebugUI::buildShadowPanel() {
+    // 默认展开：M0 阶段这是唯一的 VSM 调试入口，省去每次手点展开
+    if (!ImGui::CollapsingHeader("Shadow / VSM", ImGuiTreeNodeFlags_DefaultOpen)) return;
+
+    if (!m_shadowCtx || !m_shadowCtx->runtime) {
+        ImGui::TextDisabled("(shadow context not bound)");
+        return;
+    }
+    RuntimeConfig& rc = *m_shadowCtx->runtime;
+
+    // ── 统计（放在最上面，避免面板过长时被挤到可视区外）──
+    ImGui::Text("pages frustum %u | marked %u | reused %u | rendered %u | hit %.0f%%",
+                m_shadowCtx->pagesFrustum, m_shadowCtx->pagesRequested,
+                m_shadowCtx->pagesReused, m_shadowCtx->pagesRendered,
+                m_shadowCtx->cacheHitRate);
+    ImGui::Text("alloc %u | evict %u | pool %u | overflow %u | draws %u",
+                m_shadowCtx->pagesAllocated, m_shadowCtx->pagesEvicted,
+                m_shadowCtx->poolUsed, m_shadowCtx->overflowPages,
+                m_shadowCtx->drawCalls);
+    if (m_shadowCtx->overflowPages > 0) {
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.15f, 1.0f),
+            "overflow: increase vsm_pool_pages / vsm_level_extent, or reduce page size");
+    }
+    if (m_shadowCtx->vsmLevelCount > 0) {
+        ImGui::TextDisabled("clipmap: %d levels, %d pages/axis",
+                            m_shadowCtx->vsmLevelCount, m_shadowCtx->vsmPagesPerAxis);
+        for (int i = 0; i < m_shadowCtx->vsmLevelCount; ++i) {
+            ImGui::Text("L%d req %u | reuse %u | render %u",
+                        i, m_shadowCtx->levelRequested[i],
+                        m_shadowCtx->levelReused[i], m_shadowCtx->levelRendered[i]);
+        }
+    }
+
+    // ── 模式切换 ──
+    ImGui::SeparatorText("Mode");
+    if (ImGui::RadioButton("CSM", rc.shadowMode == 0)) {
+        if (rc.shadowMode != 0) {
+            rc.shadowMode = 0;
+            std::cout << "[Shadow] mode = CSM" << std::endl;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("VSM (M1)", rc.shadowMode == 1)) {
+        if (rc.shadowMode != 1) {
+            rc.shadowMode = 1;
+            std::cout << "[Shadow] mode = VSM（M1：单层方向光，CPU 选页 + 页表 + 4-tap PCF）"
+                      << std::endl;
+        }
+    }
+
+    // ── VSM 参数（M1 起消费；页尺寸/池容量改动需 Rebuild）──
+    ImGui::SeparatorText("VSM parameters");
+    ImGui::DragFloat("inner page world (m)", &rc.vsmPageWorld, 0.5f, 1.0f, 64.0f, "%.2f");
+    ImGui::DragInt("page texels",       &rc.vsmPageTexels, 8,     16,    1024);
+    ImGui::DragFloat("outer extent (m)",&rc.vsmLevelExtent, 8.0f, 128.0f, 8192.0f, "%.0f");
+    ImGui::DragInt("clipmap levels",    &rc.vsmClipmapLevels, 1,   1,      IMC_VSM_MAX_LEVELS);
+    ImGui::DragInt("pool pages",        &rc.vsmPoolPages,  16,    16,    4096);
+    ImGui::DragFloat("depth bias",      &rc.vsmDepthBias,  0.001f,0.0f,  0.2f, "%.4f");
+    ImGui::DragFloat("sun angle step (deg)", &rc.vsmSunAngleStep, 0.01f, 0.05f, 10.0f, "%.2f");
+    ImGui::DragInt("page dilation", &rc.vsmPageDilation, 1, 0, 8);
+    if (ImGui::Button("Rebuild VSM")) {
+        m_shadowCtx->vsmRebuildRequested = true;
+        std::cout << "[VSM] Rebuild requested（M0：仅置脏标记，M1 起重建页池纹理）"
+                  << std::endl;
+    }
+
+    // ── 调试视图 ──
+    ImGui::SeparatorText("Debug");
+    ImGui::Checkbox("GPU page mark (M2)", &rc.vsmGpuMark);
+    ImGui::SameLine();
+    ImGui::Checkbox("Page cache (M3)", &rc.vsmPageCache);
+    ImGui::DragInt("retention frames", &rc.vsmPageRetentionFrames, 1, 1, 600);
+    const char* debugViews[] = { "Off", "Page ID", "Requested / not allocated" };
+    ImGui::Combo("debug view", &rc.vsmDebugView, debugViews, 3);
+
+    // ── 测试实体 ──
+    ImGui::SeparatorText("Test lights");
+    TestLightScene* scene = m_shadowCtx->testLights;
+    if (!scene) {
+        ImGui::TextDisabled("(test light scene not available)");
+        return;
+    }
+
+    if (ImGui::Button("Add Point Light")) {
+        scene->addLight(TestLightKind::PointLight, m_shadowCtx->spawnPos);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Add Glowing Object")) {
+        scene->addLight(TestLightKind::EmissiveObject, m_shadowCtx->spawnPos);
+    }
+
+    std::vector<TestLight>& lights = scene->lights();
+    int removeIndex = -1;
+    for (int i = 0; i < (int)lights.size(); ++i) {
+        TestLight& l = lights[i];
+        ImGui::PushID(i);
+        char label[64];
+        std::snprintf(label, sizeof(label), "%s #%d",
+                      l.kind == TestLightKind::PointLight ? "Point Light" : "Glowing Object",
+                      i);
+        if (ImGui::TreeNode(label)) {
+            ImGui::Checkbox("enabled", &l.enabled);
+            ImGui::DragFloat3("position", &l.position.x, 0.1f);
+            ImGui::ColorEdit3("color", &l.color.x);
+            ImGui::SliderFloat("radius", &l.radius, 0.5f, 32.0f);
+            ImGui::SliderFloat("intensity", &l.intensity, 0.0f, 4.0f);
+            ImGui::DragFloat("sphere radius", &l.sphereRadius, 0.01f, 0.05f, 3.0f);
+            if (ImGui::Button("Remove")) removeIndex = i;
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    // 删除延后到循环外，避免遍历时改变容器大小
+    if (removeIndex >= 0) lights.erase(lights.begin() + removeIndex);
+}
+#endif // IMC_SHADOW_VSM
 
 void DebugUI::printValuesToConsole(const ItemDefinition* heldDef) {
     HeldDisplayRegistry& reg = HeldDisplayRegistry::instance();

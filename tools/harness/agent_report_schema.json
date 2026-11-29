@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "required": [
+    "iteration",
+    "done",
+    "blocked",
+    "hypothesis",
+    "changed_files",
+    "evidence",
+    "solution",
+    "key_changes",
+    "tools_used",
+    "next_step"
+  ],
+  "properties": {
+    "iteration": { "type": "integer" },
+    "done": { "type": "boolean" },
+    "blocked": { "type": "boolean" },
+    "hypothesis": { "type": "string" },
+    "root_cause": { "type": "string" },
+    "solution": {
+      "type": "string",
+      "description": "最终修复方式（一段话，说明为什么这样改）"
+    },
+    "key_changes": {
+      "type": "array",
+      "description": "具体改动位置：文件 + 函数/符号/行号 + 改了什么",
+      "items": {
+        "type": "object",
+        "required": ["file", "what"],
+        "properties": {
+          "file": { "type": "string" },
+          "symbol": { "type": "string" },
+          "what": { "type": "string" }
+        }
+      }
+    },
+    "tools_used": {
+      "type": "array",
+      "description": "本轮实际使用的工具/命令，特别注明是否用了 RenderDoc",
+      "items": { "type": "string" }
+    },
+    "remaining_issues": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "changed_files": { "type": "array", "items": { "type": "string" } },
+    "commands_run": { "type": "array", "items": { "type": "string" } },
+    "evidence": { "type": "array", "items": { "type": "string" } },
+    "acceptance_checks": { "type": "array", "items": { "type": "string" } },
+    "next_step": { "type": "string" },
+    "next_prompt_hint": { "type": "string" },
+    "confidence": { "type": "number" },
+    "notes": { "type": "string" }
+  }
+}

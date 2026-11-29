@@ -1,0 +1,57 @@
+{
+  "name": "shadow_closeup",
+  "description": "近景/掠射/环绕/移动路径阴影测试：VSM 与 CSM 同机位对照，专抓远景看不出来的条纹/acne/页边缘。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"build": {"name": "floor", "type": "stone", "min_offset": [-8.0, -1.0, -8.0], "max_offset": [8.0, -1.0, 8.0], "settle_frames": 120}},
+    {"build": {"name": "pillar", "type": "stone", "min_offset": [4.0, -1.0, 0.0], "max_offset": [5.0, 4.0, 1.0], "settle_frames": 120}},
+
+    {"cmd": "config.set", "key": "shadow_mode", "value": 1},
+    {"cmd": "wait", "frames": 180},
+    {"sleep": 1.5},
+
+    {"views": {"name": "vsm_close", "views": [
+      {"label": "vsm_close_ground",  "eye_offset": [0.5, 2.0, 6.0],  "look_at_offset": [4.5, 0.5, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8},
+      {"label": "vsm_close_grazing", "eye_offset": [0.5, 1.2, 8.0],  "look_at_offset": [4.5, 0.2, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8},
+      {"label": "vsm_close_side1",   "eye_offset": [7.5, 2.0, 4.0],  "look_at_offset": [4.5, 0.8, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis"], "temporal_frames": 8},
+      {"label": "vsm_close_side2",   "eye_offset": [-5.0, 2.0, 4.0], "look_at_offset": [4.5, 0.8, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis"], "temporal_frames": 8},
+      {"label": "vsm_close_shadow",  "eye_offset": [-2.0, 2.0, -6.0], "look_at_offset": [4.5, 0.5, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8}
+    ]}},
+
+    {"path": {"name": "vsm_walk", "start_offset": [0.5, 1.5, 6.0], "end_offset": [7.5, 1.5, 6.0], "look_at_offset": [4.5, 0.5, 0.5], "shots": 5, "settle_frames": 10, "passes": ["final", "shadowvis"], "temporal_frames": 8}},
+
+    {"cmd": "config.set", "key": "shadow_mode", "value": 0},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 1.0},
+
+    {"views": {"name": "csm_close", "views": [
+      {"label": "csm_close_ground",  "eye_offset": [0.5, 2.0, 6.0],  "look_at_offset": [4.5, 0.5, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8},
+      {"label": "csm_close_grazing", "eye_offset": [0.5, 1.2, 8.0],  "look_at_offset": [4.5, 0.2, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8},
+      {"label": "csm_close_side1",   "eye_offset": [7.5, 2.0, 4.0],  "look_at_offset": [4.5, 0.8, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis"], "temporal_frames": 8},
+      {"label": "csm_close_side2",   "eye_offset": [-5.0, 2.0, 4.0], "look_at_offset": [4.5, 0.8, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis"], "temporal_frames": 8},
+      {"label": "csm_close_shadow",  "eye_offset": [-2.0, 2.0, -6.0], "look_at_offset": [4.5, 0.5, 0.5],  "settle_frames": 30, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8}
+    ]}},
+
+    {"path": {"name": "csm_walk", "start_offset": [0.5, 1.5, 6.0], "end_offset": [7.5, 1.5, 6.0], "look_at_offset": [4.5, 0.5, 0.5], "shots": 5, "settle_frames": 10, "passes": ["final", "shadowvis"], "temporal_frames": 8}},
+
+    {"diff": {"name": "close_ground",  "a": "{{run}}/shots/vsm_close_ground_final.png",  "b": "{{run}}/shots/csm_close_ground_final.png"}},
+    {"diff": {"name": "close_grazing", "a": "{{run}}/shots/vsm_close_grazing_final.png", "b": "{{run}}/shots/csm_close_grazing_final.png"}},
+    {"diff": {"name": "close_side1",   "a": "{{run}}/shots/vsm_close_side1_final.png",   "b": "{{run}}/shots/csm_close_side1_final.png"}},
+    {"diff": {"name": "close_side2",   "a": "{{run}}/shots/vsm_close_side2_final.png",   "b": "{{run}}/shots/csm_close_side2_final.png"}},
+    {"diff": {"name": "close_shadow",  "a": "{{run}}/shots/vsm_close_shadow_final.png",  "b": "{{run}}/shots/csm_close_shadow_final.png"}},
+    {"diff": {"name": "walk_mid",      "a": "{{run}}/shots/vsm_walk_02_final.png",        "b": "{{run}}/shots/csm_walk_02_final.png"}},
+
+    {"assert": {
+      "fps_min": 100,
+      "not_black": true,
+      "no_gl_errors": true,
+      "min_chunks_loaded": 25,
+      "max_temporal_std": 30,
+      "max_diff_mean": 10,
+      "max_diff_changed_ratio": 0.5
+    }}
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "name": "case_ground_grazing",
+  "description": "用户现场: ground_grazing",
+  "steps": [
+    {
+      "case": {
+        "name": "ground_grazing",
+        "settle_frames": 300,
+        "settle_sleep": 1.0,
+        "passes": [
+          "final",
+          "shadowvis",
+          "lighting",
+          "depth"
+        ],
+        "temporal_frames": 8
+      }
+    },
+    {
+      "assert": {
+        "fps_min": 100,
+        "not_black": true,
+        "no_gl_errors": true,
+        "max_temporal_std": 30
+      }
+    }
+  ]
+}

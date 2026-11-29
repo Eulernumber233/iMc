@@ -274,6 +274,30 @@ void Player::moveAxis(int axis, float displacement, ChunkManager& chunkManager) 
 
 // ==================== 物理更新 ====================
 
+glm::vec3 Player::getEyePosition() const {
+    glm::vec3 offset = m_isCrouching ? m_cameraOffsetCrouching : m_cameraOffsetStanding;
+    return m_position + offset;
+}
+
+void Player::setEyePosition(const glm::vec3& eye) {
+    glm::vec3 offset = m_isCrouching ? m_cameraOffsetCrouching : m_cameraOffsetStanding;
+    m_position = eye - offset;
+}
+
+void Player::setLook(float yaw, float pitch) {
+    if (!m_camera) return;
+    m_camera->Yaw = yaw;
+    m_camera->Pitch = glm::clamp(pitch, -89.0f, 89.0f);
+    m_camera->UpdateCameraVectors();
+}
+
+void Player::setSpectatorMode(bool on) {
+    m_moveMode = on ? MoveMode::Spectator : MoveMode::Normal;
+    m_velocity = glm::vec3(0.0f);
+    m_moveInput = {};
+    m_spectatorInput = {};
+}
+
 void Player::updateCameraPosition() {
     glm::vec3 cameraOffset = m_isCrouching ? m_cameraOffsetCrouching : m_cameraOffsetStanding;
     glm::vec3 eyePos = m_position + cameraOffset;

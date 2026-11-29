@@ -1,5 +1,10 @@
 #version 430 core
 
+// ── VSM 移植 · M0 点光项 ──────────────────────────────────────
+// 开关是 uniform uPointLightCount（不是 GLSL 宏）：C++ 宏 IMC_SHADOW_VSM=0 时
+// CPU 从不设置它，GL uniform 初值为 0，循环不执行，行为与旧版完全一致。
+// 注意：C++ 的 #define 不会进入 GLSL 源码 —— 着色器由驱动在运行时独立预处理。
+
 in vec2 vTexCoord;
 out vec4 FragColor;
 
@@ -27,6 +32,17 @@ uniform vec3 uViewPos;
 
 // AO 随昼夜淡出
 uniform float aoStrength;
+
+// ── 测试点光（VSM 移植 M0，M1 继续使用；M0 不乘阴影）─────────────────
+// 数组长度由 C++ 通过 Shader 预定义宏注入（唯一数据源，见 ShadowConfig.h）。
+// 刻意不写 #ifndef 兜底：若调用方忘了注入，编译会直接失败，避免两边常量悄悄不一致。
+// 衰减 (1 - d²/r²)²：在影响半径处平滑归零，避免硬边。
+// uPointLightCount 是唯一开关：0 = 本帧无点光（含 C++ 宏关闭时）。
+uniform int   uPointLightCount;
+uniform vec3  uPointLightPos[MAX_POINT_LIGHTS];
+uniform vec3  uPointLightColor[MAX_POINT_LIGHTS];
+uniform float uPointLightRadius[MAX_POINT_LIGHTS];
+uniform float uPointLightIntensity[MAX_POINT_LIGHTS];
 
 // ── 光照缓存（体素洪水填充块光照）─────────────────────────────────
 // binding=2: 所有 section 的光照数据拼成的扁平数组，每个 cell 为 packed RGBA8 uint
@@ -159,6 +175,20 @@ void main() {
     vec3 emissiveResult = data.albedo * data.emissive;
 
     vec3 result = ambient + dirLightResult + blockLightResult + emissiveResult;
+
+    // 测试点光：与洪水填充块光照独立叠加（M0 刻意不加阴影）。
+    for (int i = 0; i < uPointLightCount; ++i) {
+        vec3 Lv = uPointLightPos[i] - data.position;
+        float d2 = dot(Lv, Lv);
+        float r2 = uPointLightRadius[i] * uPointLightRadius[i];
+        if (d2 < r2) {
+            float atten = 1.0 - d2 / r2;
+            atten *= atten;
+            float ndl = max(dot(data.normal, normalize(Lv)), 0.0);
+            result += uPointLightColor[i] * uPointLightIntensity[i]
+                    * atten * ndl * data.albedo * effectiveAO;
+        }
+    }
 
     FragColor = vec4(result, 1.0);
 }

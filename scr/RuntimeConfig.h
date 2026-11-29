@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "render/ShadowConfig.h"
 #include <string>
 
 // 运行时可调参数。第一次访问时延迟从 assert/runtime_config.json 加载；
@@ -7,6 +8,10 @@
 class RuntimeConfig {
 public:
     static const RuntimeConfig& get();
+
+    // 调试面板 / 自动化测试需要就地修改配置。
+    // 普通消费方仍应用 get()（const），避免无意改动配置。
+    static RuntimeConfig& getMutable();
 
     int renderRadius = 8;                // 渲染半径（chunk），视野内加载 (2r+1)^2 个 chunk
     int maxInflightRequests = 32;        // 同时投递的最大 build 任务数，超过则暂停请求新 chunk
@@ -26,9 +31,14 @@ public:
     bool verboseShaderLoading = false;    // 输出着色器编译详情日志
 
     // 强制重新编译着色器：true 则忽略并删除磁盘缓存(cache/shaders/*.bin)，从源码重编后重写缓存。
-    // 改了着色器源码后置 true 跑一次即可（缓存键只哈希文件名、不哈希内容）。
+    // 缓存键已包含「路径 + 文件内容 + 预定义宏」，正常情况下改源码会自动失效，无需置 true。
     // 注意：命令行 --rebuild-shaders / --no-rebuild-shaders 优先级高于此字段。
     bool forceRecompileShaders = false;
+
+    // 关闭 TAA / AO 时域累积 / 阴影时域累积（测试确定性用）。
+    // 关闭后：不做亚像素抖动、AO 直接走单帧 blur、阴影直接读单帧可见度，
+    // 同一相机位姿下多次截图完全一致，便于自动差分与时序分析。
+    bool disableTemporalEffects = false;
 
     // 注：方块几何渲染路径（实例化 / 烘焙）由编译期宏 IMC_BAKED_SECTION_MESH 选择
     // （VS 项目属性 → C/C++ → 预处理器定义），不在这里配置。
@@ -85,7 +95,10 @@ public:
 
     // 时间比例：1 现实秒 = 多少游戏小时。默认 0.2 → 一整天 24h 约 120 现实秒。
     // o/p 键运行时可调（可负=时间倒流），此处是初值。
-    float timeScale = 0.2f;
+    float timeScale = 0.02f;   // 1 现实秒 = 0.02 游戏小时（约 20 分钟一昼夜）
+    // 启动时的世界时间（0–24）。9.0 = 上午 9 点，太阳名义高度角 45°；
+    // 10.0 / 11.0 ≈ 60° / 75°，12.0 = 正午（接近垂直）。
+    float startTimeHours = 9.0f;
 
     // ---- 走路镜头抖动（view bobbing）----
     // 仅本地第一人称生效（第三人称不加，同原版 MC）；只改相机、不改玩家实际位置，
@@ -111,6 +124,29 @@ public:
     // netInterpDelay：远程玩家渲染落后最新快照的时间（秒），在真实快照间夹住做插值。
     //   调大更抗网络抖动/丢包但对端显示更"过去"；约 2~3 个发送间隔为宜。
     float netInterpDelay = 0.10f;
+
+#if IMC_SHADOW_VSM
+    // ---- VSM（M0：只做配置骨架；M1 起被 VirtualShadowMap 消费）----
+    // 详细含义见设计文档 §3.1。页尺寸/池容量改动在 M1 起需点「Rebuild VSM」重建纹理。
+    int   shadowMode     = 0;        // 0=CSM，1=VSM（M0 里 VSM 暂时 fallback 到 CSM）
+    float vsmPageWorld   = 8.0f;     // M4：最内层（L0）一页的世界边长；外层每层翻倍
+    int   vsmPageTexels  = 128;      // 页的纹素边长（须为 2 的幂）
+    float vsmLevelExtent = 512.0f;   // M4：最外层覆盖的世界边长（层 i = 外层 / 2^(N-1-i)）
+                                     // 512 + 3 层 + pageWorld 8 → P=16，三层共 768 页 < 池 1024
+    int   vsmPoolPages   = 1024;     // 物理页数（必须为完全平方数）
+    float vsmDepthBias   = 0.01f;    // 深度比较偏移（世界米）
+    int   vsmDebugView   = 0;        // 0=关，1=页 id 伪彩，2=请求未分配高亮
+    bool  vsmGpuMark     = true;     // M2：true=GPU 页标记；false=回退 M1 CPU 视锥选页
+    bool  vsmPageCache   = true;     // M3：true=跨帧页缓存（命中不重画）；false=每帧全量重画
+    int   vsmPageRetentionFrames = 60; // M3：页未被请求多少帧后回收（≥60）
+    float vsmSunAngleStep = 0.5f;    // M3：太阳方向变化超过此角度（度）才重建 level / 清空缓存
+    int   vsmPageDilation = 1;       // M2：GPU 标记后的页膨胀半径（0=不膨胀）
+    int   vsmClipmapLevels = 3;      // M4：clipmap 层数（1..4）；1 = 单层（M3 行为）
+    float vsmLightSizeWorld = 2.9f;  // PCSS：光源世界尺寸（米），决定 VSM 半影宽度
+                                     // 与 CSM 的 shadow_light_size × 最远级联世界跨度的语义对齐
+    bool  vsmVisibilityHalfRes = true; // PCSS 可见度 pass 半分辨率渲染 + 双线性升采样
+                                       // （PCSS 是 VSM 静态帧唯一的每帧 GPU 成本，半分辨率省 4× 填充率）
+#endif
 
 private:
     RuntimeConfig() = default;

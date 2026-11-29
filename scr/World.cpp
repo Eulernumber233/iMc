@@ -10,6 +10,8 @@
 #include "RuntimeConfig.h"
 #include "HotReload.h"
 #include "DebugUI.h"
+#include "render/ShadowConfig.h"
+#include "debug/TestHarness.h"
 #include "Profiler.h"
 #include "net/NetManager.h"
 #include "item/ItemRegistry.h"
@@ -31,6 +33,12 @@ World::World(GLFWwindow* window_, const std::string& worldName,
     // Join 模式不创建存档：种子由服务端分发，客户端不需要本地持久化
     if (netMode != NetMode::Join) {
         m_saveManager = std::make_unique<ChunkSaveManager>();
+#if IMC_TEST_HARNESS
+        // 使用独立 saves 根目录
+        if (!testHarnessOptions().savesRoot.empty()) {
+            m_saveManager->setSavesRoot(testHarnessOptions().savesRoot);
+        }
+#endif
         if (isNewWorld) {
             m_saveManager->createWorld(worldName, seed);
         } else {
@@ -58,6 +66,14 @@ World::World(GLFWwindow* window_, const std::string& worldName,
     glfwSetKeyCallback(m_window, keyCallback);
     glfwSetScrollCallback(m_window, mouseScrollCallback);
     glfwSetInputMode(m_window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+
+#if IMC_TEST_HARNESS
+    // 忽略物理输入
+    if (testHarnessOptions().lockInput) {
+        glfwSetInputMode(m_window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        std::cout << "[Harness] input locked (mouse/keyboard ignored; cursor released)\n";
+    }
+#endif
 }
 
 bool World::setupNetworking(NetMode mode, uint16_t port,
@@ -116,6 +132,22 @@ int World::run() {
     std::cout << "[RenderPath] instanced\n";
 #endif
 
+#if IMC_TEST_HARNESS
+    // 测试模式：在 RenderSystem 初始化（会读取 timeScale）之前覆盖配置。
+    // 目的：冻结时间、关镜头抖动/自动存档/时域效果，让截图可复现。
+    {
+        TestHarnessOptions& opt = testHarnessOptions();
+        RuntimeConfig& rc = RuntimeConfig::getMutable();
+        if (opt.testMode) {
+            rc.timeScale = 0.0f;
+            rc.viewBobEnabled = false;
+            rc.autoSaveIntervalSec = 0;
+            rc.disableTemporalEffects = true;
+        }
+        if (opt.noTemporal) rc.disableTemporalEffects = true;
+    }
+#endif
+
     // 纹理已在持久化 GL 上下文中加载，所有窗口共享，无需重复加载
     BlockFaceType::init_type_map();
     // 模型方块：把 (type, orient, variant) 的模型烘焙成全局 quad 表（依赖纹理层已就绪）
@@ -133,6 +165,12 @@ int World::run() {
     // ImGui 会安装链式回调接住并转发它们。
     m_debugUI = std::make_unique<DebugUI>();
     m_debugUI->init(m_window);
+
+#if IMC_SHADOW_VSM
+    // 「Shadow / VSM」面板：把 RenderSystem 持有的上下文（RuntimeConfig +
+    // TestLightScene + 统计）交给 DebugUI。宏关闭时整段不编译。
+    m_debugUI->setShadowContext(renderSystem.getShadowDebugContext());
+#endif
 
     // 设置光照参数
     renderSystem.setLightDirection(glm::normalize(glm::vec3(0.5f, 1.0f, 0.3f)));
@@ -326,6 +364,18 @@ int World::run() {
         renderSystem.clearSelectedBlock();
     });
 
+#if IMC_TEST_HARNESS
+    // 自动化测试台：在玩家/渲染系统/区块管理器就绪后、主循环前启动。
+    if (testHarnessOptions().enabled) {
+        m_testHarness = std::make_unique<TestHarness>(this, m_window);
+        std::string err;
+        if (!m_testHarness->initialize(testHarnessOptions().port, &err)) {
+            std::cerr << "[Harness] failed to start automation server: " << err << "\n";
+            m_testHarness.reset();
+        }
+    }
+#endif
+
     // 主循环
     while (!glfwWindowShouldClose(m_window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
@@ -337,6 +387,14 @@ int World::run() {
         if (deltaTime > 0.1f) {
             deltaTime = 0.1f; // 最大100ms
         }
+
+#if IMC_TEST_HARNESS
+        // 确定性测试：固定模拟步长（渲染仍按真实帧率跑）。
+        if (testHarnessOptions().fixedDtEnabled) {
+            deltaTime = testHarnessOptions().fixedDt;
+        }
+        if (m_testHarness) m_testHarness->beginFrame(deltaTime);
+#endif
 
         // 热重载：帧首检查被监视的配置文件（held_display.json / runtime_config.json）
         // 是否被改动，改了就自动重读（内部按 0.25s 节流）。这样调参不必重启。
@@ -505,6 +563,11 @@ int World::run() {
         renderSystem.render(*m_chunkManager, view, projection, camera, deltaTime, m_player.get(),
                             m_netManager.get(), m_droppedItems.get());
 
+#if IMC_TEST_HARNESS
+        // 命令在本帧渲染完成之后执行：截图读到的就是当前帧 FBO 内容。
+        if (m_testHarness) m_testHarness->endFrame();
+#endif
+
         // 调试面板（F1）：场景渲染之后、上屏之前叠加绘制。隐藏时内部直接返回（近零开销）。
         if (m_debugUI) {
             ItemStack* held = m_player ? m_player->getSelectedStack() : nullptr;
@@ -523,6 +586,14 @@ int World::run() {
         // 每秒打印一次 profiler（如 RuntimeConfig 启用）
         Profiler::frame();
     }
+
+#if IMC_TEST_HARNESS
+    // 关闭自动化测试台（先于 GL 上下文/窗口销毁）。
+    if (m_testHarness) {
+        m_testHarness->shutdown();
+        m_testHarness.reset();
+    }
+#endif
 
     // 关闭调试面板：必须在窗口 / GL 上下文销毁前（删除 ImGui 的 GL 对象）
     if (m_debugUI) {
@@ -611,7 +682,16 @@ void World::updateInventory(float deltaTime) {
     inv->updateCursorPos(m_lastMouseUI);
 }
 
+bool World::isInputLocked() const {
+#if IMC_TEST_HARNESS
+    return testHarnessOptions().lockInput;
+#else
+    return false;
+#endif
+}
+
 void World::processMouse(double xpos, double ypos) {
+    if (isInputLocked()) return;
     // 调试面板可见：不转动视角（ImGui 通过链式回调仍收到鼠标位置用于操作面板）
     if (m_debugUI && m_debugUI->isVisible()) return;
     if (m_inventoryOpen) {
@@ -629,6 +709,7 @@ void World::processMouse(double xpos, double ypos) {
 }
 
 void World::processMouseButton(int button, int action) {
+    if (isInputLocked()) return;
     // 调试面板可见：点击交给 ImGui（链式回调），不触发游戏破坏/放置
     if (m_debugUI && m_debugUI->isVisible()) return;
     if (m_inventoryOpen) {
@@ -678,6 +759,7 @@ void World::processMouseButton(int button, int action) {
 }
 
 void World::processKey(int key, int action) {
+    if (isInputLocked()) return;
     // F1：开合调试面板。可见时释放光标操作面板；关闭时若背包也没开则重新锁定光标，
     // 并重置鼠标视角首帧标记避免视角跳变。
     if (key == GLFW_KEY_F1 && action == GLFW_PRESS) {
@@ -773,6 +855,7 @@ void World::processKey(int key, int action) {
 // o = 加快时间流逝（time_scale +），p = 减慢（time_scale -，可越过 0 变负 → 时间倒流）。
 // 比例上限由 RenderSystem::adjustTimeScale 内部夹紧（kTimeScaleMax）。
 void World::updateSunSpeedKeys(float deltaTime) {
+    if (isInputLocked()) return;
     if (!m_renderSystem || !m_window) return;
 
     bool oHeld = glfwGetKey(m_window, GLFW_KEY_O) == GLFW_PRESS;
@@ -1042,6 +1125,7 @@ void World::printTimeFlowSpeed() {
 }
 
 void World::processMouseScroll(double xoffset, double yoffset) {
+    if (isInputLocked()) return;
     // 调试面板可见：滚轮交给 ImGui，不切换 hotbar
     if (m_debugUI && m_debugUI->isVisible()) return;
     if (m_player) {

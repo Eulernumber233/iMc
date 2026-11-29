@@ -1,0 +1,31 @@
+{
+  "name": "vsm_stripe_regression",
+  "description": "用户现场近景条纹 + 静态性能 A 门禁：两个现场 case 各跑 VSM/CSM 对照 + 5 次性能采样。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+
+    {"case": {"name": "case_wall_stripe", "shadow_mode": 1, "label": "stripe_wall_vsm", "settle_frames": 180, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8}},
+    {"case": {"name": "case_wall_stripe", "shadow_mode": 0, "label": "stripe_wall_csm", "settle_frames": 180, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8}},
+    {"diff": {"name": "stripe_wall", "a": "{{run}}/shots/stripe_wall_vsm_final.png", "b": "{{run}}/shots/stripe_wall_csm_final.png"}},
+
+    {"case": {"name": "ground_grazing", "shadow_mode": 1, "label": "stripe_ground_vsm", "settle_frames": 180, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8}},
+    {"case": {"name": "ground_grazing", "shadow_mode": 0, "label": "stripe_ground_csm", "settle_frames": 180, "passes": ["final", "shadowvis", "lighting"], "temporal_frames": 8}},
+    {"diff": {"name": "stripe_ground", "a": "{{run}}/shots/stripe_ground_vsm_final.png", "b": "{{run}}/shots/stripe_ground_csm_final.png"}},
+
+    {"perf": {"samples": 5, "warmup_frames": 180, "interval_frames": 30, "sample_sleep": 0.6}},
+
+    {"assert": {
+      "fps_min": 100,
+      "vsm_csm_fps_ratio_min": 1.0,
+      "not_black": true,
+      "no_gl_errors": true,
+      "min_chunks_loaded": 25,
+      "max_temporal_std": 30,
+      "max_diff_mean": 15.0,
+      "max_diff_changed_ratio": 0.60,
+      "max_shadowvis_stripe_ratio": 4.0,
+      "max_shadowvis_delta": 50
+    }}
+  ]
+}

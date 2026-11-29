@@ -1,0 +1,32 @@
+{
+  "name": "ground_grazing",
+  "note": "近景地面条纹",
+  "created_at": 1795160553.8870058,
+  "world": "harness_20261120_153821",
+  "seed": 12345,
+  "config": "Debug",
+  "time_hours": 9.0,
+  "sun_moving": false,
+  "time_scale": 0.0,
+  "shadow_mode": 1,
+  "disable_temporal_effects": true,
+  "camera": {
+    "eye": [
+      15.33371734619141,
+      48.54721450805664,
+      -1.844389796257019
+    ],
+    "pitch": -77.59992980957031,
+    "yaw": -180.6008148193359
+  },
+  "player": {
+    "on_ground": true,
+    "position": [
+      15.33371734619141,
+      47.42721557617188,
+      -1.844389796257019
+    ],
+    "spectator": true
+  },
+  "fps": 715.8936767578125
+}

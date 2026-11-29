@@ -9,12 +9,16 @@
 #include "entity/DroppedItemManager.h"
 #include "net/NetCommon.h"
 #include "net/NetSerializer.h"   // InventoryData
+#include "debug/TestHarnessConfig.h"
 #include <memory>
 #include <sstream>
 
 class ChunkSaveManager;
 class NetManager;
 class DebugUI;
+#if IMC_TEST_HARNESS
+class TestHarness;
+#endif
 
 enum class NetMode : uint8_t {
     None,   // 单机
@@ -81,6 +85,11 @@ private:
     // 包含 DebugUI.h（World.cpp 已包含）。
     std::unique_ptr<DebugUI> m_debugUI;
 
+#if IMC_TEST_HARNESS
+    // 自动化测试台（仅 --automation 时创建）。命令在主线程帧末执行。
+    std::unique_ptr<TestHarness> m_testHarness;
+#endif
+
     // ---- 时间控制（o/p 调时间比例，固定灵敏度）----
     void updateSunSpeedKeys(float deltaTime);    // 主循环每帧轮询 o/p 持续按住状态
     void printTimeFlowSpeed();                   // 输出当前时间流速（现实世界单位）
@@ -132,6 +141,7 @@ private:
     glm::vec2 m_lastMouseUI = glm::vec2(0.0f); // 最近一次鼠标 UI 坐标（光标定位用）
 
     // 输入处理函数
+    bool isInputLocked() const;   // --lock-input：自动化运行时忽略物理输入
     void processMouse(double xpos, double ypos);
     void processMouseButton(int button, int action);
     void processKey(int key, int action);

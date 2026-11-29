@@ -1,0 +1,12 @@
+{
+  "name": "smoke",
+  "description": "最小冒烟：能进世界、能截图、能读 stats、不是黑屏、无 GL 错误。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 9, "timeout_ms": 120000},
+    {"cmd": "wait", "frames": 30},
+    {"sleep": 1.0},
+    {"stats": {"name": "smoke"}},
+    {"screenshot": {"name": "smoke", "passes": ["final"]}},
+    {"assert": {"not_black": true, "no_gl_errors": true, "min_chunks_loaded": 9}}
+  ]
+}

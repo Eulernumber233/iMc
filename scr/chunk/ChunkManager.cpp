@@ -412,6 +412,9 @@ void ChunkManager::evictFarChunkSlots() {
             sec.notifyGpuSlotReleased();  // 内部置 m_dirty，重入界时重新上传
             chunk->markSectionDirty(sy);
             m_drawListDirty = true;
+#if IMC_SHADOW_VSM
+            addShadowGeometryChange(cp.x, sy, cp.y);
+#endif
         }
 #else
         for (int sy = 0; sy < Chunk::SECTION_COUNT; ++sy) {
@@ -424,10 +427,77 @@ void ChunkManager::evictFarChunkSlots() {
             sec.notifyGpuSlotReleased();  // 内部置 m_dirty，重入界时强制全量重传
             chunk->markSectionDirty(sy);  // 同步脏掩码，重入 active 时 uploadPass 才会重传
             m_drawListDirty = true;  // 该 section 不再有 GPU slot → draw list 需重建
+#if IMC_SHADOW_VSM
+            addShadowGeometryChange(cp.x, sy, cp.y);
+#endif
         }
 #endif
     }
 }
+
+#if IMC_SHADOW_VSM
+// VSM caster 集合：所有 loaded chunk 中 GPU 网格有效的 section，**与相机视锥无关**。
+// 这样相机旋转不会改变 caster 集合，跨帧页缓存才不会被"新进入视锥的高塔"破坏。
+void ChunkManager::collectShadowCasterSections(std::vector<ShadowCasterSection>& out) const {
+    out.clear();
+    // active 集合按距离选择、与相机朝向无关：转头不会改变 caster 集合。
+    // active 半径（renderRadius×16m）大于 VSM 最外层阴影距离，边缘 caster 足够。
+    for (Chunk* chunk : m_activeChunks) {
+        if (!chunk || !chunk->isMeshReady()) continue;
+
+        const glm::ivec2 cp = chunk->getPosition();
+        uint32_t mask = chunk->getNonEmptyMask();
+        while (mask) {
+            const int sy = lowestBitIndex(mask);
+            mask &= mask - 1u;
+            Section& sec = chunk->getSection(sy);
+
+            ShadowCasterSection c;
+            c.origin = glm::vec3(
+                (float)(cp.x * Section::WIDTH),
+                (float)(sy * Section::HEIGHT),
+                (float)(cp.y * Section::DEPTH));// TODO 精度 后续解决，暂不做讨论
+#ifdef IMC_BAKED_SECTION_MESH
+            if (!sec.bakedGpu().valid()) continue;
+            c.count = sec.bakedGpu().indexCount;
+            c.section = &sec;
+#else
+            const ChunkArena::Slot& slot = sec.getGpuSlot();
+            if (!slot.valid() || slot.count == 0) continue;
+            c.count = slot.count;
+            c.baseInstance = slot.offset;
+#endif
+            out.push_back(c);
+        }
+    }
+}
+
+void ChunkManager::consumeShadowGeometryChanges(std::vector<ShadowGeometryChange>& out,
+                                                bool& fullInvalidate) const {
+    out.swap(m_shadowGeometryChanges);
+    m_shadowGeometryChanges.clear();
+    fullInvalidate = m_shadowFullInvalidate;
+    m_shadowFullInvalidate = false;
+}
+
+void ChunkManager::addShadowGeometryChange(int chunkX, int sectionY, int chunkZ) {
+    // 启动/传送时可能一次产生大量变更：超过阈值直接整层失效，避免列表膨胀。
+    if (m_shadowGeometryChanges.size() >= 512) {
+        m_shadowFullInvalidate = true;
+        m_shadowGeometryChanges.clear();
+        return;
+    }
+    ShadowGeometryChange c;
+    c.min = glm::vec3(
+        (float)(chunkX * Section::WIDTH),
+        (float)(sectionY * Section::HEIGHT),
+        (float)(chunkZ * Section::DEPTH));
+    c.max = c.min + glm::vec3((float)Section::WIDTH,
+                              (float)Section::HEIGHT,
+                              (float)Section::DEPTH);
+    m_shadowGeometryChanges.push_back(c);
+}
+#endif
 
 // ============================================================================
 // Task 1 投递：requestMissingChunks / requestChunkLoad / forceChunkLoad / importChunkData
@@ -875,6 +945,9 @@ void ChunkManager::uploadSection(int chunkX, int chunkZ, int sectionY,
     uploadBakedMesh(section);
     section.clearDirty();
     --uploadBudget;
+#if IMC_SHADOW_VSM
+    addShadowGeometryChange(chunkX, sectionY, chunkZ);
+#endif
     return;
 #else
     SectionKey key = makeSectionKey(chunkX, chunkZ, sectionY);
@@ -914,6 +987,9 @@ void ChunkManager::uploadSection(int chunkX, int chunkZ, int sectionY,
 
     section.clearDirty();
     --uploadBudget;
+#if IMC_SHADOW_VSM
+    addShadowGeometryChange(chunkX, sectionY, chunkZ);
+#endif
 #endif
 }
 
@@ -977,6 +1053,12 @@ void ChunkManager::uploadBakedMesh(Section& section) {
     glBindVertexArray(0);
 
     gpu.indexCount = (uint32_t)indices.size();
+
+#if IMC_SHADOW_VSM
+    // 新的 caster 网格刚到位：它覆盖的 VSM 页可能已用「缺这个 caster」的集合渲染过，
+    // 且页缓存会把它当作 valid 一直复用。必须标脏，否则阴影会永久缺失。
+    addShadowGeometryChange(section.getChunkX(), section.getSectionY(), section.getChunkZ());
+#endif
 }
 #endif // IMC_BAKED_SECTION_MESH
 
@@ -1757,6 +1839,9 @@ void ChunkManager::unloadDistantChunks() {
     if (removedAny) {
         m_needChunkScan = true;
         m_drawListDirty = true;  // 有 chunk 卸载 → draw list 需重建（保险）
+#if IMC_SHADOW_VSM
+        m_shadowFullInvalidate = true;   // chunk 卸载：整层失效（罕见路径）
+#endif
     }
 }
 

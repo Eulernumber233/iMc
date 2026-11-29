@@ -1,0 +1,18 @@
+{
+  "name": "renderdoc_shadow",
+  "description": "固定机位跑 CSM，截图后触发一次 RenderDoc 抓帧。必须用 run --renderdoc 启动。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "camera.set", "offset": [0.0, 12.0, 14.0], "look_at_player": true, "spectator": true},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 1.0},
+    {"stats": {"name": "before_capture"}},
+    {"screenshot": {"name": "rdoc_overview", "passes": ["final", "shadowvis", "lighting"]}},
+    {"renderdoc": {"frames": 1, "settle_frames": 2, "wait_sec": 3.0}},
+    {"cmd": "renderdoc.status"},
+    {"assert": {"not_black": true, "no_gl_errors": true, "min_chunks_loaded": 25}}
+  ]
+}

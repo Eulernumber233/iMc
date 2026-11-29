@@ -1,8 +1,11 @@
 ﻿#pragma once
-
+#include "render/ShadowConfig.h"   // 宏必须在任何 #if 之前可见
 
 struct GLFWwindow;
 struct ItemDefinition;
+#if IMC_SHADOW_VSM
+struct ShadowDebugContext;
+#endif
 
 // ── 调试面板（Dear ImGui 封装）─────────────────────────────────
 // F1 开合。可见时释放鼠标（GLFW_CURSOR_NORMAL）以操作面板；隐藏时恢复第一人称
@@ -32,9 +35,21 @@ public:
     // heldDef 可为空（空手）。fbWidth/fbHeight 为帧缓冲像素尺寸。
     void draw(const ItemDefinition* heldDef, int fbWidth, int fbHeight);
 
+#if IMC_SHADOW_VSM
+    // 由 World 在 RenderSystem/DebugUI 初始化后接线：指向 RenderSystem 持有的
+    // 轻量上下文（RuntimeConfig + TestLightScene + VSM 统计）。
+    void setShadowContext(ShadowDebugContext* ctx) { m_shadowCtx = ctx; }
+#endif
+
 private:
     void buildPanels(const ItemDefinition* heldDef);
     void printValuesToConsole(const ItemDefinition* heldDef);
+
+#if IMC_SHADOW_VSM
+    // 「Shadow / VSM」面板：模式切换、VSM 参数、Debug View、统计、测试实体列表
+    void buildShadowPanel();
+    ShadowDebugContext* m_shadowCtx = nullptr;
+#endif
 
     bool m_visible  = false;
     bool m_inited   = false;

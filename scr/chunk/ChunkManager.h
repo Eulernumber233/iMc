@@ -12,9 +12,11 @@
 #include "ChunkWorkerPool.h"
 #include "../Camera.h"
 #include "../Shader.h"
+#include "../render/ShadowConfig.h"
 #include "../light/LightSource.h"
 #include "../light/LightCache.h"
 #include "../light/LightPropagation.h"
+#include "../debug/TestHarnessConfig.h"
 #include <mutex>
 
 using ChunkKey = int64_t;
@@ -33,6 +35,23 @@ class Chunk;
 class TerrainGenerator;
 class Section;
 class ChunkSaveManager;
+
+#if IMC_SHADOW_VSM
+// VSM caster：与相机视锥无关，只列 GPU 网格有效的 section。
+// instanced 路径用 {count, baseInstance}；baked 路径用 section 指针。
+struct ShadowCasterSection {
+    glm::vec3 origin { 0.0f };
+    uint32_t count = 0;
+    uint32_t baseInstance = 0;
+    Section* section = nullptr;
+};
+
+// 几何变更的 section AABB（世界空间），供 VSM 只脏化受影响的页。
+struct ShadowGeometryChange {
+    glm::vec3 min { 0.0f };
+    glm::vec3 max { 0.0f };
+};
+#endif
 
 // BLOCK_READY 状态：方块数据就绪，等待邻居完成以投递 Task 2
 struct BlockReadyEntry {
@@ -66,6 +85,14 @@ public:
     GLuint getIndirectBuffer() const { return m_indirectBuffer; }
     GLuint getSectionBaseSSBO() const { return m_sectionBaseSSBO; }
     int getVisibleInstanceCount() const { return m_visibleInstanceCount; }
+#if IMC_SHADOW_VSM
+    // 列出所有 loaded chunk 中 GPU 网格有效的 section（与相机视锥无关）。
+    void collectShadowCasterSections(std::vector<ShadowCasterSection>& out) const;
+    // VSM 每帧消费：自上次以来发生几何变化的 section AABB + 是否要求整层失效。
+    // const：只交换内部队列（mutable），不改变世界状态。
+    void consumeShadowGeometryChanges(std::vector<ShadowGeometryChange>& out,
+                                      bool& fullInvalidate) const;
+#endif
 
 #ifdef IMC_BAKED_SECTION_MESH
     // 烘焙路径的可见 section 列表（CPU 剔除后）。RenderSystem 按此逐 section
@@ -108,6 +135,11 @@ public:
     int getInFlightCount() const { return (int)m_inFlight.size(); }
     int getBlockReadyCount() const { return (int)m_blockReady.size(); }
     int getMeshInFlightCount() const { return (int)m_meshInFlight.size(); }
+#if IMC_TEST_HARNESS
+    // 自动化测试：判断光照管线是否已收敛（Task 3 在途 / 增量改动待处理）。
+    int getLightInFlightCount() const { return (int)m_lightInFlight.size(); }
+    int getPendingLightChangeCount() const { return (int)m_pendingLightChanges.size(); }
+#endif
     void printStats() const;
 
     std::shared_ptr<TerrainGenerator> getTerrainGenerator() { return m_generator; }
@@ -273,6 +305,11 @@ private:
 
     uint32_t m_lastBuiltVisGeneration = 0;  // 上次 GPU 剔除时的 visGeneration（0=从未建）
     bool m_drawListDirty = true;            // section 集合发生变化，需重建全量模板
+#if IMC_SHADOW_VSM
+    void addShadowGeometryChange(int chunkX, int sectionY, int chunkZ);
+    mutable std::vector<ShadowGeometryChange> m_shadowGeometryChanges;
+    mutable bool m_shadowFullInvalidate = false;
+#endif
     // 标记 draw list 需重建（section 上传/chunk 加载/驱逐/卸载时调用）。
     void markDrawListDirty() { m_drawListDirty = true; }
 

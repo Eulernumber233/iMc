@@ -1,0 +1,32 @@
+{
+  "name": "case_wall_stripe",
+  "note": "近景侧面条纹",
+  "created_at": 1795160086.7582526,
+  "world": "harness_20261120_153222",
+  "seed": 12345,
+  "config": "Debug",
+  "time_hours": 9.0,
+  "sun_moving": false,
+  "time_scale": 0.0,
+  "shadow_mode": 1,
+  "disable_temporal_effects": true,
+  "camera": {
+    "eye": [
+      60.69031524658203,
+      45.65217208862305,
+      6.848715782165527
+    ],
+    "pitch": -30.49987983703613,
+    "yaw": -67.3001480102539
+  },
+  "player": {
+    "on_ground": true,
+    "position": [
+      60.69031524658203,
+      44.53217315673828,
+      6.848715782165527
+    ],
+    "spectator": true
+  },
+  "fps": 670.387939453125
+}

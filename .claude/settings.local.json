@@ -152,5 +152,9 @@
     "additionalDirectories": [
       "e:\\opengl\\iMc\\scr"
     ]
-  }
+  },
+  "enabledMcpjsonServers": [
+    "renderdoc"
+  ],
+  "enableAllProjectMcpServers": true
 }

@@ -1,0 +1,19 @@
+{
+  "name": "diag_vsm_pages",
+  "description": "诊断：回放 ground_grazing 并导出 VSM 页表/页请求调试视图",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"case": {"name": "ground_grazing", "shadow_mode": 1, "label": "diag_g0", "settle_frames": 180, "passes": ["final", "shadowvis", "depth"]}},
+    {"vsm.dump": "diag_ground_normal.json"},
+    {"cmd": "config.set", "key": "vsm_debug_view", "value": 1},
+    {"cmd": "wait", "frames": 12},
+    {"screenshot": {"name": "diag_pageid", "pass": ["final"]}},
+    {"cmd": "config.set", "key": "vsm_debug_view", "value": 2},
+    {"cmd": "wait", "frames": 12},
+    {"screenshot": {"name": "diag_requested", "pass": ["final"]}},
+    {"cmd": "config.set", "key": "vsm_debug_view", "value": 0},
+    {"cmd": "wait", "frames": 6},
+    {"vsm.dump": "diag_ground_after.json"}
+  ]
+}

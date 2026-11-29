@@ -1,0 +1,20 @@
+{
+  "name": "renderdoc_vsm",
+  "description": "切到 VSM 后固定机位截图并触发 RenderDoc 抓帧，用于分析页表/页渲染/可见度。必须用 run --renderdoc 启动。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "camera.set", "offset": [0.0, 12.0, 14.0], "look_at_player": true, "spectator": true},
+    {"cmd": "config.set", "key": "shadow_mode", "value": 1},
+    {"cmd": "wait", "frames": 180},
+    {"sleep": 2.0},
+    {"stats": {"name": "vsm_before_capture"}},
+    {"screenshot": {"name": "rdoc_vsm", "passes": ["final", "shadowvis", "lighting"]}},
+    {"vsm.dump": "vsm_before_capture.json"},
+    {"renderdoc": {"frames": 1, "settle_frames": 2, "wait_sec": 3.0}},
+    {"cmd": "renderdoc.status"},
+    {"assert": {"not_black": true, "no_gl_errors": true, "min_chunks_loaded": 25}}
+  ]
+}

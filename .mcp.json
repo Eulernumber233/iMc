@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "renderdoc": {
+      "command": "python",
+      "args": [
+        "G:/Data/MCP/agentic-renderdoc/run_mcp.py"
+      ],
+      "env": {
+        "IMC_CAPTURE_DIRS": "G:/Data/opengl/iMc/tools/harness/runs"
+      }
+    }
+  }
+}

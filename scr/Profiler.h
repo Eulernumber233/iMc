@@ -34,6 +34,11 @@ public:
     // 立即打印一次当前累计（不重置）
     static void dump();
 
+    // 导出当前累计的 JSON 快照（不重置），供自动化测试读取。
+    static std::string snapshotJson();
+    // 清零累计表（不改变调用栈），供测试在每个检查点之间取干净数据。
+    static void reset();
+
     // 调用栈维护（仅 ScopedTimer 内部使用，主线程单线程，无锁）。
     static const char* pushScope(const char* name);  // 返回入栈前的栈顶（即本区段的父）
     static void popScope();

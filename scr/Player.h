@@ -88,6 +88,14 @@ public:
     // 设置玩家位置（用于传送等）
     void setPosition(const glm::vec3& position);
 
+    // 自动化测试 / 调试：直接控制视线与眼睛位置（不经过鼠标输入）。
+    // eye 为相机眼睛世界坐标；yaw/pitch 单位为度，pitch 会自动夹到 ±89。
+    void setLook(float yaw, float pitch);
+    glm::vec3 getEyePosition() const;
+    void setEyePosition(const glm::vec3& eye);
+    // 观察者模式：无重力、无碰撞，位置由测试台直接设置。
+    void setSpectatorMode(bool on);
+
     // 存档数据（定义在 ChunkSaveManager.h）
     PlayerSaveData getSaveData() const;
     void loadSaveData(const PlayerSaveData& data);

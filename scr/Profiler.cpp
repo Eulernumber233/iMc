@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 
 namespace {
     // 按 (name, parent) 聚合的计时项。name/parent 都是字符串字面量指针（按身份比较）。
@@ -236,4 +237,75 @@ void Profiler::dump() {
         }
         std::printf("===========================================\n");
     }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 自动化测试接口：JSON 快照 / 清零
+// ─────────────────────────────────────────────────────────────
+namespace {
+    std::string jsonEscape(const char* s) {
+        std::string out;
+        if (!s) return out;
+        for (const char* p = s; *p; ++p) {
+            unsigned char c = (unsigned char)*p;
+            // 名称都是简单字面量；把双引号/反斜杠/控制字符兜底成下划线即可。
+            if (c == '"' || (int)c == 92) out.push_back('_');
+            else if (c < 0x20) out.push_back('_');
+            else out.push_back((char)c);
+        }
+        return out;
+    }
+}
+
+std::string Profiler::snapshotJson() {
+    // 聚合到 name 维度（跨父区段求和），便于外部直接看每个 pass 的总耗时。
+    std::unordered_map<const char*, TimeEntry> agg;
+    for (const auto& kv : g_edges) {
+        TimeEntry& e = agg[kv.first.name];
+        e.totalUs += kv.second.totalUs;
+        if (kv.second.maxUs > e.maxUs) e.maxUs = kv.second.maxUs;
+        e.count += kv.second.count;
+    }
+
+    std::ostringstream os;
+    os << "{";
+    os << "\"frames\":" << g_frameCount << ",";
+
+    os << "\"timing\":{";
+    bool first = true;
+    for (const auto& kv : agg) {
+        const TimeEntry& e = kv.second;
+        if (!first) os << ",";
+        first = false;
+        int64_t avg = e.count ? (e.totalUs / e.count) : 0;
+        os << "\"" << jsonEscape(kv.first) << "\":{"
+           << "\"total_us\":" << e.totalUs << ","
+           << "\"avg_us\":" << avg << ","
+           << "\"max_us\":" << e.maxUs << ","
+           << "\"count\":" << e.count << "}";
+    }
+    os << "},";
+
+    os << "\"counters\":{";
+    first = true;
+    for (const auto& kv : g_counters) {
+        const CounterEntry& c = kv.second;
+        if (!first) os << ",";
+        first = false;
+        int64_t avg = c.count ? (c.total / c.count) : 0;
+        os << "\"" << jsonEscape(kv.first) << "\":{"
+           << "\"total\":" << c.total << ","
+           << "\"avg\":" << avg << ","
+           << "\"max\":" << c.max << ","
+           << "\"count\":" << c.count << "}";
+    }
+    os << "}";
+    os << "}";
+    return os.str();
+}
+
+void Profiler::reset() {
+    g_edges.clear();
+    g_counters.clear();
+    g_frameCount = 0;
 }

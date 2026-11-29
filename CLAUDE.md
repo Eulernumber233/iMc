@@ -43,6 +43,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
   ```
   验证方法：用 bash 的 `file` 命令检查，应显示 `UTF-8 (with BOM) text, with CRLF line terminators`。漏掉这一步 → 编译时大量 "语法错误:namespace" 从 `__msvc_int128.hpp` 开始级联爆出，或中文乱码导致标识符解析失败。
 - **jsoncpp 注意**：内置的是老的 jsoncpp 0.5.0 API。用 `Json::Reader::parse(string, Value)` 和 `reader.getFormatedErrorMessages()`（注意拼写：单 t 的 "Formated"）。新版 `CharReaderBuilder` / `parseFromStream` **不可用**。
+- **Windows `max`/`min` 宏**：`windows.h` 会定义函数式宏 `max`/`min`，间接包含它的 TU 里写 `std::max(...)` 会被展开成 `std::(...)`，报 C2589/C2062/C2059“`::` 右边非法标记 / 语法错误 )”。要么在包含前 `#define NOMINMAX`，要么写成 `(std::max)(...)` / `std::max<T>(...)`。2026-11-21 的 `RenderSystem.cpp` 半分辨率 VSM 代码就踩过这个坑。
 
 ## 架构
 
@@ -313,6 +314,78 @@ OpenGL 状态是全局的、跨 pass 持续的。**任何一个 pass / 渲染函
 - `scr/entt/` —— EnTT ECS 库（header-only，粒子系统用）
 - `scr/imgui/` —— Dear ImGui 即时模式 GUI 库（调试面板用，含 GLFW + OpenGL3 后端）
 - `scr/stb_image.h` / `scr/std_image.cpp` —— stb_image 纹理加载
+
+## 自动化测试与调试工具（`tools/harness/`）
+
+项目内置了一套可无人值守运行的测试/调试工具，普通问答和维护也应优先用它拿一手证据，
+不要只靠“看代码猜”。完整说明见 `tools/harness/README.md`、`tools/harness/AGENT.md`、
+`tools/harness/cases/README.md`；新需求开跑前先看 `tools/harness/GATE_DESIGN.md`。
+
+### 常用命令
+
+```powershell
+# 编译（增量；怀疑 MSVC 陈旧 .obj 时加 --rebuild）
+python tools/harness/imc_harness.py build --config Debug
+
+# 跑场景门禁：启动游戏 → 等区块/光照 → 固定相机 → 截图/时序/差分/统计 → verdict.json
+python tools/harness/imc_harness.py run --scenario vsm_regression --config Debug
+python tools/harness/imc_harness.py run --scenario vsm_stripe_regression --config Debug
+python tools/harness/imc_harness.py run --scenario shadow_closeup --config Debug
+
+# 回放用户手动保存的现场（固定世界种子/相机/时间/阴影模式）
+python tools/harness/imc_harness.py run --case case_wall_stripe
+python tools/harness/imc_harness.py run --case ground_grazing
+
+# 交互式会话：启动后可发 camera/config/wait/screenshot/vsm.dump/stats 等 JSON 命令
+python tools/harness/imc_harness.py session start --out tools/harness/runs/manual
+python tools/harness/imc_harness.py session cmd --run tools/harness/runs/manual --json-file cmd.json
+python tools/harness/imc_harness.py session shot --run tools/harness/runs/manual --name look1 --pass final --pass shadowvis
+python tools/harness/imc_harness.py session stop --run tools/harness/runs/manual
+
+# RenderDoc：抓帧 + 探针；.rdc 可用根目录 .mcp.json 的 renderdoc MCP 深入查
+python tools/harness/imc_harness.py run --scenario renderdoc_vsm --renderdoc --rdoc-probe
+python tools/harness/imc_harness.py rdoc --capture tools/harness/runs/<id>/captures/imc_frameNNN.rdc
+```
+
+### 产物与判读
+
+`run`/`session` 默认写在 `tools/harness/runs/<id>/`：
+
+- `report.md` / `verdict.json`：一页汇总和机器可读 PASS/FAIL；**先读这里**。
+- `shots/*_final.png` / `*_shadowvis.png` / `*_lighting.png` / `*_depth.png`：最终画面与中间 pass。
+- `analysis/*_variance.png` / `*_diff.png`：时序闪烁热力图、A/B 差分热力图。
+- `vsm/*.json`：VSM 页表、vToPhys、valid/lastFrame、页统计。
+- `metrics.jsonl`：逐次采样的 FPS、区块数、VSM 统计、Profiler counter。
+- `engine.log`：游戏 stdout/stderr 与崩溃信息。
+
+自动化 `run` 默认传 `--lock-input`：释放系统光标并忽略物理鼠标/键盘，
+避免测试时误触改变相机/方块；`session start` 默认不锁，手动录 case 时可正常操作。
+
+判读要点：`vsm.overflow_pages > 0` 看页池；相机静止时页表仍变看页缓存/矩阵抖动；
+`shadowvis` 均值远低于 CSM 看深度比较/选层/页表；时序热力图局部高亮看 TAA/阴影累积；
+差分呈规则条带/网格看页/级联/层边界。**只读 PNG 颜色不够**，要结合 `stats`/`vsm.dump`/
+RenderDoc `Eval` 的页表/SSBO 数据。
+
+### 无人值守循环
+
+```powershell
+python tools/harness/agent_loop.py --task-file tools/harness/tasks/vsm_near_shadow.md --scenario vsm_stripe_regression --config Debug --max-hours 8 --max-iterations 30 --max-budget-usd 120 --per-iter-budget 10 --permission-mode bypassPermissions
+```
+
+- 任务文件在 `tools/harness/tasks/`；门禁场景/用户 case 是受保护输入，不要改。
+- `agent_loop` 每轮开全新 `claude -p` 会话，靠 `state.json` + `agent_report.json` +
+  工作区快照（`iter_NN/changes.json`）交接；不会因上下文耗尽中断。
+- `--max-turns` 默认 0 = 不限；外层用 `--per-iter-budget` / `--max-hours` /
+  `--max-budget-usd` 兜底。想硬顶可显式传 `--max-turns 500`。
+  VSM 任务不要再用 30/80 这种会切断正常诊断的硬顶。
+- 门禁场景必须能真正表达 bug；当前 VSM 相关门禁：
+  - `vsm_regression`：大面积误遮挡回归（当前 PASS，不要弄坏）；
+  - `vsm_stripe_regression`：近景条纹 + 静态性能 A（含 `shadowvis` 分块 FFT
+    条纹比值；当前 FAIL，见任务文件基线）；
+  - `perf_static` / `perf_slow_sun`：静态/慢速太阳性能目标 A/B；
+  - `shadow_sun_angles` / `vsm_sun_angles`：45/60/75° 太阳角诊断。
+- 循环结束看 `tools/harness/agent_runs/<run_id>/FINAL_REPORT.md`、`final.diff`、`sessions.json`；
+  不会自动 commit/push，必须人工 review diff。
 
 ## MSVC 增量编译陈旧产物问题
 
