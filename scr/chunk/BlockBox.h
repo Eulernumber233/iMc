@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "BlockType.h"
 #include "ChunkDimensions.h"
-#include "../light/LightSource.h"
+#include "light/LightSource.h"
 #include <array>
 #include <shared_mutex>
 #include <memory>

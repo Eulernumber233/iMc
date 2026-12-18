@@ -5,7 +5,7 @@
 #include "BlockBox.h"
 #include "ChunkArena.h"
 #include "ChunkDimensions.h"
-#include "../light/LightCache.h"  // SectionLightData
+#include "light/LightCache.h"  // SectionLightData
 #include <array>
 #include <memory>
 #include <vector>

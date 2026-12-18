@@ -1,6 +1,6 @@
 ﻿#pragma once
 
-#include "../enet/enet.h"
+#include "enet/enet.h"
 #include "../chunk/BlockBox.h"
 #include <cstdint>
 #include <vector>

@@ -1,4 +1,5 @@
 ﻿#include "TestLights.h"
+#if IMC_TEST_HARNESS
 #include <glm/gtc/constants.hpp>
 #include "../collision/PhysicsConstants.h"
 #include <cmath>
@@ -220,3 +221,4 @@ void TestLightScene::drawEmissive(const glm::mat4& view, const glm::mat4& proj) 
     if (cullIn) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
     if (depthTestIn) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
 }
+#endif // IMC_TEST_HARNESS

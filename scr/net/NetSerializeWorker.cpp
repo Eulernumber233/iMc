@@ -3,7 +3,7 @@
 #include "../chunk/BlockType.h"
 #include "../chunk/Section.h"
 #include "../chunk/ChunkDimensions.h"
-#include "lz4.h"
+#include "lz4/lz4.h"
 #include <array>
 #include <shared_mutex>
 #include <thread>

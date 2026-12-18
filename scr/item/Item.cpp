@@ -1,7 +1,7 @@
 ﻿#include "Item.h"
-#include "item/ItemStack.h"
-#include "item/ItemDefinition.h"
-#include "chunk/ChunkManager.h"
+#include "ItemStack.h"
+#include "ItemDefinition.h"
+#include "../chunk/ChunkManager.h"
 
 // 把击中面映射到放置方块的 orient。
 // 语义：原木沿击中面的法线方向延伸 —— 玩家点 UP 面就放竖直原木（轴 Y），

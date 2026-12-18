@@ -21,7 +21,7 @@
 
 ## RenderDoc in-app API header
 
-- `scr/debug/renderdoc_app.h`
+- `third_party/renderdoc/renderdoc_app.h`
 - 来源：RenderDoc 官方发行版（本机 `G:\EnginSoft\RenderDoc\renderdoc_app.h`）
 - 许可证：MIT（文件头保留）
 - 用途：`RenderDocCapture` 动态加载 `renderdoc.dll` 并调用 `RENDERDOC_GetAPI`；

@@ -2,7 +2,7 @@
 #include "ItemDefinition.h"
 #include "BlockItemModel.h"        // hasValidTextures（有效模型类型判定，与渲染一致）
 #include "../mode/PlayerModel.h"   // FirstPersonHandConfig
-#include "../HotReload.h"
+#include "../debug/HotReload.h"
 #include <json/json.h>
 #include <fstream>
 #include <sstream>

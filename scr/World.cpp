@@ -8,11 +8,13 @@
 #include "mode/SkinManager.h"
 #include "save/ChunkSaveManager.h"
 #include "RuntimeConfig.h"
-#include "HotReload.h"
-#include "DebugUI.h"
+#include "debug/HotReload.h"
+#if IMC_TEST_HARNESS
+#include "debug/DebugUI.h"
+#endif
 #include "render/ShadowConfig.h"
 #include "debug/TestHarness.h"
-#include "Profiler.h"
+#include "debug/Profiler.h"
 #include "net/NetManager.h"
 #include "item/ItemRegistry.h"
 #include <iomanip>
@@ -161,6 +163,7 @@ int World::run() {
         return -1;
     }
 
+#if IMC_TEST_HARNESS
     // 初始化调试面板（ImGui）。此时 GL 上下文 current、GLFW 回调已在构造函数注册，
     // ImGui 会安装链式回调接住并转发它们。
     m_debugUI = std::make_unique<DebugUI>();
@@ -170,6 +173,7 @@ int World::run() {
     // 「Shadow / VSM」面板：把 RenderSystem 持有的上下文（RuntimeConfig +
     // TestLightScene + 统计）交给 DebugUI。宏关闭时整段不编译。
     m_debugUI->setShadowContext(renderSystem.getShadowDebugContext());
+#endif
 #endif
 
     // 设置光照参数
@@ -568,6 +572,7 @@ int World::run() {
         if (m_testHarness) m_testHarness->endFrame();
 #endif
 
+#if IMC_TEST_HARNESS
         // 调试面板（F1）：场景渲染之后、上屏之前叠加绘制。隐藏时内部直接返回（近零开销）。
         if (m_debugUI) {
             ItemStack* held = m_player ? m_player->getSelectedStack() : nullptr;
@@ -576,6 +581,7 @@ int World::run() {
             glfwGetFramebufferSize(m_window, &fbw, &fbh);
             m_debugUI->draw(heldDef, fbw, fbh);
         }
+#endif
 
         {
             PROFILE_SCOPE("swapBuffers");
@@ -595,11 +601,13 @@ int World::run() {
     }
 #endif
 
+#if IMC_TEST_HARNESS
     // 关闭调试面板：必须在窗口 / GL 上下文销毁前（删除 ImGui 的 GL 对象）
     if (m_debugUI) {
         m_debugUI->shutdown();
         m_debugUI.reset();
     }
+#endif
 
     // 退出保存
     if (m_saveManager && m_saveManager->isWorldOpen()) {
@@ -693,7 +701,9 @@ bool World::isInputLocked() const {
 void World::processMouse(double xpos, double ypos) {
     if (isInputLocked()) return;
     // 调试面板可见：不转动视角（ImGui 通过链式回调仍收到鼠标位置用于操作面板）
+#if IMC_TEST_HARNESS
     if (m_debugUI && m_debugUI->isVisible()) return;
+#endif
     if (m_inventoryOpen) {
         // 背包开：记录鼠标 UI 坐标（y 翻转），驱动光标携带图标跟随
         m_lastMouseUI = glm::vec2((float)xpos, (float)(SCR_HEIGHT - ypos));
@@ -711,7 +721,9 @@ void World::processMouse(double xpos, double ypos) {
 void World::processMouseButton(int button, int action) {
     if (isInputLocked()) return;
     // 调试面板可见：点击交给 ImGui（链式回调），不触发游戏破坏/放置
+#if IMC_TEST_HARNESS
     if (m_debugUI && m_debugUI->isVisible()) return;
+#endif
     if (m_inventoryOpen) {
         if (m_player && button == GLFW_MOUSE_BUTTON_LEFT) {
             auto inv = m_player->getInventoryUI();
@@ -760,6 +772,7 @@ void World::processMouseButton(int button, int action) {
 
 void World::processKey(int key, int action) {
     if (isInputLocked()) return;
+#if IMC_TEST_HARNESS
     // F1：开合调试面板。可见时释放光标操作面板；关闭时若背包也没开则重新锁定光标，
     // 并重置鼠标视角首帧标记避免视角跳变。
     if (key == GLFW_KEY_F1 && action == GLFW_PRESS) {
@@ -776,6 +789,7 @@ void World::processKey(int key, int action) {
     }
     // 调试面板可见时，其余键盘不转发给游戏（ImGui 仍通过链式回调收到输入，可在面板里打字）。
     if (m_debugUI && m_debugUI->isVisible()) return;
+#endif
 
     // ESC：背包开着则先关背包，否则退出
     if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
@@ -1127,7 +1141,9 @@ void World::printTimeFlowSpeed() {
 void World::processMouseScroll(double xoffset, double yoffset) {
     if (isInputLocked()) return;
     // 调试面板可见：滚轮交给 ImGui，不切换 hotbar
+#if IMC_TEST_HARNESS
     if (m_debugUI && m_debugUI->isVisible()) return;
+#endif
     if (m_player) {
         m_player->processMouseScroll(xoffset, yoffset);
     }

@@ -1,7 +1,7 @@
 ﻿#pragma once
 
 #include "NetCommon.h"
-#include "../enet/enet.h"
+#include "enet/enet.h"
 #include <vector>
 #include <deque>
 #include <cstdint>

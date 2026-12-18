@@ -3,7 +3,7 @@
 #include "../chunk/ChunkManager.h"
 #include "../chunk/BlockType.h"
 #include "../RuntimeConfig.h"
-#include "../Profiler.h"
+#include "../debug/Profiler.h"
 #include <cstdio>
 #include <chrono>
 #include <thread>

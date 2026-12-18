@@ -13,7 +13,7 @@
 #include <assimp/scene.h>
 #include <assimp/postprocess.h>
 #include <assimp/types.h>
-#include "stb_image.h"
+#include "stb/stb_image.h"
 
 #include <string>
 #include <fstream>

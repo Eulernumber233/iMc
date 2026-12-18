@@ -4,8 +4,8 @@
 #include "BlockBox.h"
 #include "ChunkDimensions.h"
 #include "Section.h"
-#include "../light/LightSource.h"
-#include "../light/LightCache.h"  // SectionLightData / ChunkLightData 类型
+#include "light/LightSource.h"
+#include "light/LightCache.h"  // SectionLightData / ChunkLightData 类型
 #include <array>
 #include <atomic>
 #include <condition_variable>

@@ -1,5 +1,5 @@
 ﻿#include "UINumber.h"
-#include "../stb_image.h"
+#include "stb/stb_image.h"
 #include <string>
 #include <vector>
 #include <cstdint>

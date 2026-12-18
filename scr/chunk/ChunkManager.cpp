@@ -4,7 +4,7 @@
 #include "../generate/TerrainGenerator.h"
 #include "../RuntimeConfig.h"
 #include "../save/ChunkSaveManager.h"
-#include "../Profiler.h"
+#include "../debug/Profiler.h"
 #include <array>
 #include <iostream>
 #include <algorithm>

@@ -1,8 +1,8 @@
 ﻿#pragma once
-#include "../core.h"
+#include "../../core.h"
 #include "ParticleCommon.h"
-#include "../Shader.h"
-#include "../entt/entt.hpp"
+#include "../../Shader.h"
+#include "entt/entt.hpp"
 #include <vector>
 
 // ECS实例数据，匹配着色器布局

@@ -1,7 +1,7 @@
 ﻿#pragma once
-#include "../core.h"
+#include "../../core.h"
 #include <glm/glm.hpp>
-#include "../chunk/BlockType.h"
+#include "../BlockType.h"
 
 // ── 光源属性静态表 ─────────────────────────────────────────────────
 // 不再需要独立的 LightSource 结构体 / LightSourceRegistry 单例。

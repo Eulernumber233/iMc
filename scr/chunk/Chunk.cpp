@@ -1,5 +1,5 @@
 ﻿#include "Chunk.h"
-#include "../Profiler.h"
+#include "../debug/Profiler.h"
 #include <iostream>
 #include <algorithm>
 #ifdef _MSC_VER

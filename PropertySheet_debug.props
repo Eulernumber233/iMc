@@ -4,7 +4,7 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <ExecutablePath>$(ExecutablePath)</ExecutablePath>
-    <IncludePath>D:\library\libjson\include;D:\library\assimp-6.0.2\include;D:\library\glm\glm-master;D:\library\glew-2.2.0\bin\include;D:\library\glfw\bin\include;$(IncludePath)</IncludePath>
+    <IncludePath>$(ProjectDir)third_party;D:\library\libjson\include;D:\library\assimp-6.0.2\include;D:\library\glm\glm-master;D:\library\glew-2.2.0\bin\include;D:\library\glfw\bin\include;$(IncludePath)</IncludePath>
     <LibraryPath>D:\library\libjson\lib;D:\library\assimp-6.0.2\lib\Debug;D:\library\glew-2.2.0\bin\lib\Debug;D:\library\glfw\bin\Debug;$(LibraryPath)</LibraryPath>
   </PropertyGroup>
   <ItemDefinitionGroup>
@@ -16,6 +16,7 @@
     </PreBuildEvent>
     <ClCompile>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <PreprocessorDefinitions>IMC_TEST_HARNESS=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup />

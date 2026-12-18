@@ -13,9 +13,9 @@
 #include "../Camera.h"
 #include "../Shader.h"
 #include "../render/ShadowConfig.h"
-#include "../light/LightSource.h"
-#include "../light/LightCache.h"
-#include "../light/LightPropagation.h"
+#include "light/LightSource.h"
+#include "light/LightCache.h"
+#include "light/LightPropagation.h"
 #include "../debug/TestHarnessConfig.h"
 #include <mutex>
 

@@ -1,6 +1,6 @@
 ﻿#pragma once
-#include "../core.h"
-#include "../chunk/BlockType.h"
+#include "../../core.h"
+#include "../../chunk/BlockType.h"
 #include "ParticleCommon.h"
 #include "GPUParticleSystem.h"
 #include "ECSParticleSystem.h"

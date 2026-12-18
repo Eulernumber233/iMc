@@ -1,6 +1,6 @@
 ﻿#include "ItemRegistry.h"
 #include "ItemFactory.h"
-#include "../Item.h"
+#include "Item.h"
 #include "../TextureMgr.h"
 #include "../RuntimeConfig.h"
 #include <json/json.h>

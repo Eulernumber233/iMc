@@ -7,8 +7,8 @@
 #include "../Player.h"
 #include "../mode/PlayerModel.h"
 #include "../mode/SkinManager.h"
-#include "../stb_image.h"
-#include "../Profiler.h"
+#include "stb/stb_image.h"
+#include "../debug/Profiler.h"
 #include "../net/NetManager.h"
 #include "../collision/PhysicsConstants.h"
 #include "../RuntimeConfig.h"
@@ -19,7 +19,7 @@
 #include "../chunk/BlockModel.h"
 #include "../chunk/Section.h"
 #include "../item/HeldDisplayRegistry.h"
-#include "../entity/DroppedItemManager.h"
+#include "../item/DroppedItemManager.h"
 #include <random>
 #include <cmath>
 #include <vector>
@@ -380,8 +380,10 @@ RenderSystem::RenderSystem(int screenWidth, int screenHeight)
 
 RenderSystem::~RenderSystem() {
 #if IMC_SHADOW_VSM
+#if IMC_TEST_HARNESS
     if (m_testLights) m_testLights->shutdown();
     m_testLights.reset();
+#endif
     if (m_vsm) m_vsm->shutdown();
     m_vsm.reset();
 #endif
@@ -585,6 +587,7 @@ bool RenderSystem::initialize() {
     generateBlockIcons();
 
 #if IMC_SHADOW_VSM
+#if IMC_TEST_HARNESS
     // ---- VSM 移植 M0：测试台初始化 ----
     // 程序化球体 VAO + 自发光/ gizmo 着色器；默认发光球在首帧按相机朝向摆放。
     m_testLights = std::make_unique<TestLightScene>();
@@ -595,6 +598,7 @@ bool RenderSystem::initialize() {
     // DebugUI 面板上下文：RuntimeConfig（就地改参数）+ 测试实体场景
     m_shadowDebugCtx.runtime = &RuntimeConfig::getMutable();
     m_shadowDebugCtx.testLights = m_testLights.get();
+#endif
 
     // M1：单层方向光 VSM（资源在首次 render 时按 RuntimeConfig 创建/重建）
     m_vsm = std::make_unique<VirtualShadowMap>();
@@ -1400,11 +1404,13 @@ void RenderSystem::render(const ChunkManager& chunkManager,
     // 阴影映射（CSM 或 VSM，运行时由 shadow_mode 切换）
 #if IMC_SHADOW_VSM
     if (RuntimeConfig::get().shadowMode == 1 && m_vsm) {
+#if IMC_TEST_HARNESS
         // 面板「Rebuild VSM」→ 下一帧重建页池/页表纹理
         if (m_shadowDebugCtx.vsmRebuildRequested) {
             m_vsm->markDirty();
             m_shadowDebugCtx.vsmRebuildRequested = false;
         }
+#endif
         PROFILE_SCOPE("vsmRender");
 
         // 玩家模型作为动态 caster：收集条目 + 世界 AABB（同序），交给 VSM。
@@ -1424,6 +1430,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
                       m_screenWidth, m_screenHeight,
                       glm::normalize(lightDir), m_sunIntensity);
 
+#if IMC_TEST_HARNESS
         const VirtualShadowMap::Stats& vs = m_vsm->stats();
         m_shadowDebugCtx.pagesRequested = vs.pagesRequested;
         m_shadowDebugCtx.pagesFrustum   = vs.pagesFrustum;
@@ -1452,12 +1459,13 @@ void RenderSystem::render(const ChunkManager& chunkManager,
                 m_shadowDebugCtx.levelRendered[i]  = 0;
             }
         }
+#endif
     } else
 #endif
     {
         PROFILE_SCOPE("sunShineShadowMap");
         sunShineShadowMap(chunkManager, camera, view, projection, player, netManager);
-#if IMC_SHADOW_VSM
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
         // 回到 CSM 时清空 VSM 统计，避免面板显示上一帧的旧值
         m_shadowDebugCtx.pagesRequested = 0;
         m_shadowDebugCtx.pagesFrustum   = 0;
@@ -1531,7 +1539,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
         renderDroppedItems(view, geoProj, droppedItems);
     }
 
-#if IMC_SHADOW_VSM
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
     // 6.1.5 测试实体球体（VSM 移植 M0）：composite FBO 上已有场景深度，
     //       自发光球写深度、点光 gizmo 半透明且不写深度（函数内部严格恢复状态）。
     if (m_testLights) {
@@ -2205,7 +2213,7 @@ void RenderSystem::lightingPass(const std::shared_ptr<Camera>camera
     float aoStrength = glm::mix(rc.aoNightStrength, 1.0f, m_sunIntensity);
     m_deferredLightingShader.setFloat("aoStrength", aoStrength);
 
-#if IMC_SHADOW_VSM
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
     // ---- VSM 移植 M0：测试点光（最多 4 个，无阴影项）----
     // 衰减 (1 - d²/r²)² 在 deferred_lighting.frag 里计算；M5 再乘点光 VSM 阴影。
     {
@@ -2298,6 +2306,7 @@ void RenderSystem::drawPlayerShadowCasters(const glm::mat4& lightVP,
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+#if IMC_TEST_HARNESS
 // 测试实体球体（VSM 移植 M0）。调用点：render() 的前向 pass（composite FBO，
 // 场景深度已由 G-Buffer 共享）。TestLightScene::drawEmissive 内部按 GL 状态约定
 // 自行保存/恢复深度测试、深度写入、剔除与混合状态。
@@ -2305,6 +2314,7 @@ void RenderSystem::drawTestLights(const glm::mat4& view, const glm::mat4& projec
     if (!m_testLights) return;
     m_testLights->drawEmissive(view, projection);
 }
+#endif
 #endif
 
 void RenderSystem::renderDroppedItems(const glm::mat4& view, const glm::mat4& projection,

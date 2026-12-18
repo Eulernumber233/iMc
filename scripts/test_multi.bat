@@ -1,24 +1,24 @@
 @echo off
-:: ÈýÈËÁª»ú²âÊÔ£º1 ·¿Ö÷ + 2 ¿Í»§¶Ë (Release)
-:: ´°¿Ú¶¨Î»£ºHost=×óÉÏ, Client1=ÓÒÉÏ, Client2=ÓÒÏÂ
-:: Î»ÖÃ°´ 1920x1080 ÆÁÄ»¼ÆËã£º´°¿Ú 1200x900
-cd /d "%~dp0"
+:: ä¸‰äººè”æœºæµ‹è¯•ï¼š1 æˆ¿ä¸» + 2 å®¢æˆ·ç«¯
+:: çª—å£å®šä½ï¼šHost=å·¦ä¸Š, Client1=å³ä¸Š, Client2=å³ä¸‹
+:: ä½ç½®æŒ‰ 1920x1080 å±å¹•è®¡ç®—ï¼šçª—å£ 1200x900
+cd /d "%~dp0.."
 echo ========================================
 echo Starting Host (top-left)...
 echo ========================================
-start "iMc Host" x64\Release\iMc.exe --host 60011 --winpos 0 100
+start "iMc Host" x64\Debug\iMc.exe --host 60011 --winpos 0 100
 timeout /t 3 /nobreak >nul
 
 echo ========================================
 echo Starting Client 1 (top-right)...
 echo ========================================
-start "iMc Client1" x64\Release\iMc.exe --join 127.0.0.1 60011 --winpos 1260 100
+start "iMc Client1" x64\Debug\iMc.exe --join 127.0.0.1 60011 --winpos 1260 100
 timeout /t 2 /nobreak >nul
 
 echo ========================================
 echo Starting Client 2 (bottom-right)...
 echo ========================================
-start "iMc Client2" x64\Release\iMc.exe --join 127.0.0.1 60011 --winpos 1260 1040
+start "iMc Client2" x64\Debug\iMc.exe --join 127.0.0.1 60011 --winpos 1260 1040
 
 echo ========================================
 echo All 3 processes launched.

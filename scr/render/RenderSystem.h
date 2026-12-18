@@ -3,7 +3,9 @@
 #include "../debug/TestHarnessConfig.h"
 #include "../core.h"
 #if IMC_SHADOW_VSM
-#include "TestLights.h"
+#if IMC_TEST_HARNESS
+#include "../debug/TestLights.h"
+#endif
 #include "VirtualShadowMap.h"
 #endif
 #include "../chunk/ChunkManager.h"
@@ -19,7 +21,7 @@
 #include "../UI/UIManager.h"
 #include "../mode/Model.h"
 #include "../mode/PlayerModel.h"
-#include "../particle/ParticleManager.h"
+#include "particle/ParticleManager.h"
 
 class Player;
 class NetManager;
@@ -147,12 +149,10 @@ public:
     int getScreenHeight() const { return m_screenHeight; }
     float getSunIntensity() const { return m_sunIntensity; }
 
-#if IMC_SHADOW_VSM
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
     // DebugUI 面板上下文（RuntimeConfig + 测试实体 + VSM 统计）
     ShadowDebugContext* getShadowDebugContext() { return &m_shadowDebugCtx; }
-#if IMC_TEST_HARNESS
     TestLightScene* getTestLights() { return m_testLights.get(); }
-#endif
 #endif
 
 #if IMC_TEST_HARNESS
@@ -258,12 +258,14 @@ private:
     GLuint m_vsmVisHalfTex = 0;
 
 #if IMC_SHADOW_VSM
+#if IMC_TEST_HARNESS
     // ---- VSM 移植 M0：测试台 ----
     // 点光/发光测试实体（自发光球 + 半透明 gizmo），前向 pass 绘制；
     // 点光在 lightingPass 打包成最多 4 个 uniform 传给 deferred_lighting。
     std::unique_ptr<TestLightScene> m_testLights;
     ShadowDebugContext m_shadowDebugCtx;      // 交给 DebugUI（World.cpp 接线）
     bool m_testLightDefaultPlaced = false;    // 默认发光球只在首帧按相机朝向摆放一次
+#endif
 
     // M1：单层方向光 VSM（页表 + 物理页池 + 逐页渲染 + 4-tap PCF）
     std::unique_ptr<VirtualShadowMap> m_vsm;
@@ -459,8 +461,10 @@ private:
         DroppedItemManager* items);
 
 #if IMC_SHADOW_VSM
+#if IMC_TEST_HARNESS
     // 测试实体球体（M0）：在前向 pass（composite FBO，已有场景深度）绘制。
     void drawTestLights(const glm::mat4& view, const glm::mat4& projection);
+#endif
 
     // 一帧内动态 caster（玩家模型）的绘制条目。与传给 VSM 的世界 AABB 数组同序，
     // 页渲染回调按索引只绘制与本页光空间足迹相交的条目。

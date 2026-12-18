@@ -6,7 +6,7 @@
 #include <memory>
 #include <string>
 
-#include "../enet/enet.h"
+#include "enet/enet.h"
 
 // ============================================================================
 // PlayerNetState: 玩家可同步属性（NetObject 子类）

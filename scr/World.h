@@ -6,7 +6,7 @@
 #include "render/RenderSystem.h"
 #include "chunk/ChunkManager.h"
 #include "generate/TerrainGenerator.h"
-#include "entity/DroppedItemManager.h"
+#include "item/DroppedItemManager.h"
 #include "net/NetCommon.h"
 #include "net/NetSerializer.h"   // InventoryData
 #include "debug/TestHarnessConfig.h"
@@ -15,8 +15,8 @@
 
 class ChunkSaveManager;
 class NetManager;
-class DebugUI;
 #if IMC_TEST_HARNESS
+class DebugUI;
 class TestHarness;
 #endif
 
@@ -81,11 +81,11 @@ private:
     // 渲染系统
     RenderSystem* m_renderSystem = nullptr;
 
+#if IMC_TEST_HARNESS
     // 调试面板（ImGui，F1 开合）。unique_ptr<不完整类型> 需在定义了 ~World 的 .cpp 里
     // 包含 DebugUI.h（World.cpp 已包含）。
     std::unique_ptr<DebugUI> m_debugUI;
 
-#if IMC_TEST_HARNESS
     // 自动化测试台（仅 --automation 时创建）。命令在主线程帧末执行。
     std::unique_ptr<TestHarness> m_testHarness;
 #endif

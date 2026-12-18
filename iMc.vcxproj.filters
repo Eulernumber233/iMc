@@ -54,7 +54,7 @@
     <ClCompile Include="scr\render\RenderSystem.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\render\TestLights.cpp">
+    <ClCompile Include="scr\debug\TestLights.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\render\VirtualShadowMap.cpp">
@@ -84,7 +84,7 @@
     <ClCompile Include="scr\Shader.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\std_image.cpp">
+    <ClCompile Include="third_party\stb\stb_image_impl.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\TextureMgr.cpp">
@@ -96,7 +96,7 @@
     <ClCompile Include="scr\save\RegionFile.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\net\lz4.c">
+    <ClCompile Include="third_party\lz4\lz4.c">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\net\NetChunkSync.cpp">
@@ -153,7 +153,7 @@
     <ClCompile Include="scr\UI\UIInventory.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\Item.cpp">
+    <ClCompile Include="scr\item\Item.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\item\ItemRegistry.cpp">
@@ -168,61 +168,61 @@
     <ClCompile Include="scr\item\BlockItemModel.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\entity\DroppedItemManager.cpp">
+    <ClCompile Include="scr\item\DroppedItemManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\RuntimeConfig.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\Profiler.cpp">
+    <ClCompile Include="scr\debug\Profiler.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\particle\ParticleManager.cpp">
+    <ClCompile Include="scr\render\particle\ParticleManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\particle\GPUParticleSystem.cpp">
+    <ClCompile Include="scr\render\particle\GPUParticleSystem.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\particle\ECSParticleSystem.cpp">
+    <ClCompile Include="scr\render\particle\ECSParticleSystem.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="scr\Player.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\light\LightPropagation.cpp">
+    <ClCompile Include="scr\chunk\light\LightPropagation.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\DebugUI.cpp">
+    <ClCompile Include="scr\debug\DebugUI.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\imgui\imgui.cpp">
+    <ClCompile Include="third_party\imgui\imgui.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\imgui\imgui_draw.cpp">
+    <ClCompile Include="third_party\imgui\imgui_draw.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\imgui\imgui_tables.cpp">
+    <ClCompile Include="third_party\imgui\imgui_tables.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\imgui\imgui_widgets.cpp">
+    <ClCompile Include="third_party\imgui\imgui_widgets.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\imgui\imgui_demo.cpp">
+    <ClCompile Include="third_party\imgui\imgui_demo.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\imgui\imgui_impl_glfw.cpp">
+    <ClCompile Include="third_party\imgui\imgui_impl_glfw.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\imgui\imgui_impl_opengl3.cpp">
+    <ClCompile Include="third_party\imgui\imgui_impl_opengl3.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\jsoncpp\json_reader.cpp">
+    <ClCompile Include="third_party\jsoncpp\src\json_reader.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\jsoncpp\json_value.cpp">
+    <ClCompile Include="third_party\jsoncpp\src\json_value.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="scr\jsoncpp\json_writer.cpp">
+    <ClCompile Include="third_party\jsoncpp\src\json_writer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
@@ -272,7 +272,7 @@
     <ClInclude Include="scr\render\ShadowConfig.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\render\TestLights.h">
+    <ClInclude Include="scr\debug\TestLights.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\render\VirtualShadowMap.h">
@@ -287,7 +287,7 @@
     <ClInclude Include="scr\Shader.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\stb_image.h">
+    <ClInclude Include="third_party\stb\stb_image.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\TextureMgr.h">
@@ -299,7 +299,7 @@
     <ClInclude Include="scr\save\RegionFile.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\net\lz4.h">
+    <ClInclude Include="third_party\lz4\lz4.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\net\NetChunkSync.h">
@@ -350,7 +350,7 @@
     <ClInclude Include="scr\debug\RenderDocCapture.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\debug\renderdoc_app.h">
+    <ClInclude Include="third_party\renderdoc\renderdoc_app.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\core.h">
@@ -386,7 +386,7 @@
     <ClInclude Include="scr\UI\UIInventory.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\Item.h">
+    <ClInclude Include="scr\item\Item.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\item\ItemDefinition.h">
@@ -407,34 +407,34 @@
     <ClInclude Include="scr\item\BlockItemModel.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\entity\DroppedItem.h">
+    <ClInclude Include="scr\item\DroppedItem.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\entity\DroppedItemManager.h">
+    <ClInclude Include="scr\item\DroppedItemManager.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\RuntimeConfig.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\Profiler.h">
+    <ClInclude Include="scr\debug\Profiler.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\particle\ECSParticleSystem.h">
+    <ClInclude Include="scr\render\particle\ECSParticleSystem.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\particle\ParticleManager.h">
+    <ClInclude Include="scr\render\particle\ParticleManager.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\particle\ParticleCommon.h">
+    <ClInclude Include="scr\render\particle\ParticleCommon.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\particle\GPUParticleSystem.h">
+    <ClInclude Include="scr\render\particle\GPUParticleSystem.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\Player.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\enet\enet.h">
+    <ClInclude Include="third_party\enet\enet.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="scr\chunk\BlockBox.h">
@@ -446,52 +446,52 @@
     <ClInclude Include="scr\item\HeldDisplayRegistry.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\DebugUI.h">
+    <ClInclude Include="scr\debug\DebugUI.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\HotReload.h">
+    <ClInclude Include="scr\debug\HotReload.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imconfig.h">
+    <ClInclude Include="third_party\imgui\imconfig.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imgui.h">
+    <ClInclude Include="third_party\imgui\imgui.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imgui_internal.h">
+    <ClInclude Include="third_party\imgui\imgui_internal.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imstb_rectpack.h">
+    <ClInclude Include="third_party\imgui\imstb_rectpack.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imstb_textedit.h">
+    <ClInclude Include="third_party\imgui\imstb_textedit.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imstb_truetype.h">
+    <ClInclude Include="third_party\imgui\imstb_truetype.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imgui_impl_glfw.h">
+    <ClInclude Include="third_party\imgui\imgui_impl_glfw.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imgui_impl_opengl3.h">
+    <ClInclude Include="third_party\imgui\imgui_impl_opengl3.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\imgui\imgui_impl_opengl3_loader.h">
+    <ClInclude Include="third_party\imgui\imgui_impl_opengl3_loader.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\light\LightSource.h">
+    <ClInclude Include="scr\chunk\light\LightSource.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\light\LightCache.h">
+    <ClInclude Include="scr\chunk\light\LightCache.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\light\LightPropagation.h">
+    <ClInclude Include="scr\chunk\light\LightPropagation.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\jsoncpp\json_batchallocator.h">
+    <ClInclude Include="third_party\jsoncpp\src\json_batchallocator.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="scr\jsoncpp\json_valueiterator.inl">
+    <ClInclude Include="third_party\jsoncpp\src\json_valueiterator.inl">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>

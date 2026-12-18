@@ -1,5 +1,7 @@
 ﻿#include "DebugUI.h"
 
+#if IMC_TEST_HARNESS
+
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
@@ -7,12 +9,12 @@
 #include "imgui/imgui_impl_glfw.h"
 #include "imgui/imgui_impl_opengl3.h"
 
-#include "item/HeldDisplayRegistry.h"
-#include "item/ItemDefinition.h"
-#include "RuntimeConfig.h"
+#include "../item/HeldDisplayRegistry.h"
+#include "../item/ItemDefinition.h"
+#include "../RuntimeConfig.h"
 
 #if IMC_SHADOW_VSM
-#include "render/TestLights.h"
+#include "TestLights.h"
 #endif
 
 #include <sstream>
@@ -300,3 +302,4 @@ void DebugUI::printValuesToConsole(const ItemDefinition* heldDef) {
     }
     std::cout << os.str() << std::endl;
 }
+#endif // IMC_TEST_HARNESS

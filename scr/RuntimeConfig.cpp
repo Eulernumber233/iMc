@@ -1,5 +1,5 @@
 ﻿#include "RuntimeConfig.h"
-#include "HotReload.h"
+#include "debug/HotReload.h"
 #include <json/json.h>
 #include <fstream>
 #include <sstream>

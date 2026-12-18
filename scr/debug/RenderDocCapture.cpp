@@ -6,7 +6,7 @@
 // 只有进程被 RenderDoc 注入（renderdoccmd capture / inject）时 API 才可用；
 // 普通启动时 GetAPI 返回 false，测试台静默降级。
 // ─────────────────────────────────────────────────────────────
-#include "renderdoc_app.h"
+#include "renderdoc/renderdoc_app.h"
 
 #include <windows.h>
 #include <cstdlib>

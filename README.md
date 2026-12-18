@@ -205,26 +205,25 @@ iMc/
 │   ├── CliManager.h/.cpp      # 会话/菜单管理、窗口创建、持久 GL 上下文
 │   ├── World.h/.cpp           # 顶层世界：主循环、子系统编排、输入分发
 │   ├── Player.h/.cpp          # 玩家：相机、物理、移动、交互、物品栏、光标携带栈
-│   ├── Item.h/.cpp            # 物品行为基类 + BlockItem 等（放置/使用逻辑）
 │   ├── Camera.h/.cpp          # 摄像机
 │   ├── core.h / Data.h        # 全局常量 / 顶点等数据
 │   ├── RuntimeConfig.h/.cpp   # 运行时配置（读 runtime_config.json）
-│   ├── Profiler.h/.cpp        # CPU 性能分析器
+│   ├── Shader.h/.cpp          # GLSL 着色器加载 + Program Binary 缓存
+│   ├── TextureMgr.h/.cpp      # 纹理 / 纹理数组加载
 │   ├── chunk/                 # 区块系统（ChunkManager / Chunk / Section / Arena / WorkerPool / BlockType）
-│   ├── render/                # 延迟渲染管线（RenderSystem / BlockOutlineRenderer）
+│   │   └── light/             # 体素光照（LightSource / LightCache / LightPropagation，CPU 侧）
+│   ├── render/                # 延迟渲染管线（RenderSystem / VirtualShadowMap / BlockOutlineRenderer）
+│   │   └── particle/          # 粒子系统（GPU / ECS）
 │   ├── net/                   # 局域网联机（NetManager / Transport / Message / ChunkSync / Player / Object）
 │   ├── save/                  # 世界存档（ChunkSaveManager / RegionFile）
 │   ├── generate/              # 地形生成（Noise / TerrainGenerator）
-│   ├── light/                 # 体素光照（LightSource / LightCache / LightPropagation）
 │   ├── collision/             # 碰撞检测（AABB / Ray / PhysicsConstants）
-│   ├── particle/              # 粒子系统（GPU / ECS）
 │   ├── mode/                  # 模型与玩家动画（Model / PlayerModel / PlayerAnimator / SkinManager）
-│   ├── item/                  # 物品系统（ItemDefinition / ItemStack / ItemRegistry / ItemFactory / ItemModel / BlockItemModel）
-│   ├── entity/                # 掉落物实体（DroppedItem / DroppedItemManager）
+│   ├── item/                  # 物品系统（Item / ItemDefinition / ItemStack / ItemRegistry / ItemFactory / ItemModel / BlockItemModel / HeldDisplayRegistry / DroppedItem*）
 │   ├── UI/                    # UI（UIManager / UIHotbar / UIInventory / UISlot / UINumber）
-│   ├── imgui/                 # Dear ImGui（第三方，即时模式 GUI，调试面板用）
-│   ├── enet/                  # ENet（第三方，header-only）
-│   └── entt/                  # EnTT ECS（第三方，header-only）
+│   └── debug/                 # 调试/测试（DebugUI / Profiler / HotReload / TestHarness / AutomationServer / RenderDocCapture / TestLights / TestHarnessConfig.h）
+├── third_party/               # 第三方库（jsoncpp / enet / lz4 / entt / imgui / stb / renderdoc；后续 Vulkan 库）
+├── scripts/                   # 联机测试脚本（test_*.bat）
 ├── shader/                    # GLSL 着色器（g_buffer / hbao / shadow / deferred_lighting / item / block_item / …）
 ├── assert/                    # 资源
 │   ├── textures/              # 纹理贴图（textures_config.json 配置）

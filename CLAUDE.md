@@ -28,9 +28,10 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 - **平台**：Windows x64，C++17（`stdcpp17`）
 - **配置**：Debug 与 Release（x64 为主目标）
 - **属性表**：`PropertySheet_debug.props`（Debug）/ `PropertySheet.props`（Release）定义 include/lib 路径与链接库
-- **外部库**（从 `D:\library\` 链接）：GLFW、GLEW、GLM、Assimp、jsoncpp 0.5.0、stb_image
+- **外部库**：GLFW、GLEW、GLM、Assimp 从 `D:\library\` 链接；jsoncpp 0.5.0 的**头文件**保持外置（`D:\library\libjson\include`），其源码与其余仓库内第三方库（enet / lz4 / entt / imgui / stb / renderdoc_app.h）统一放在 `third_party/`，说明见 `third_party/README.md`
 - **链接的库**：`glew32[d].lib`、`glfw3.lib`、`opengl32.lib`、`assimp-vc143-mt[d].lib`、`unit.lib`、`json_vc71_libmt[d].lib`
-- **网络/压缩库**：ENet（`scr/enet/enet.h`，header-only，`iMc.cpp` 里 `#define ENET_IMPLEMENTATION`）；LZ4（`scr/net/lz4.h`）用于网络与存档的方块数据压缩。两者均随源码内置，无需外链。
+- **网络/压缩库**：ENet（`third_party/enet/enet.h`，header-only，`iMc.cpp` 里 `#define ENET_IMPLEMENTATION`）；LZ4（`third_party/lz4/lz4.h`）用于网络与存档的方块数据压缩。两者均随源码内置，无需外链。
+- **调试/测试宏**：`PropertySheet_debug.props` / `PropertySheet.props` 分别定义 `IMC_TEST_HARNESS=1` / `0`。开启时编入自动化测试台、RenderDoc 抓帧、DebugUI/ImGui、TestLights 等调试代码；Release 关闭。
 - **DLL**：预生成步骤把 `bin/debug/` 或 `bin/release/` 的 DLL 拷到输出目录
 - **GL 版本**：上下文请求 **4.6 core**。`gl_DrawID`（GLSL 4.60 内置）必需 —— geometry / shadow 顶点着色器用 `sectionBases[gl_DrawID]` 还原世界空间 section 原点。同时依赖 `glMultiDrawElementsIndirect` + `baseInstance`（4.2/4.3 起进 core）和 SSBO（4.3）。两个顶点着色器都用 `#version 460 core`。
 - **构建**：在 VS2022 打开 `iMc.sln`，选 x64 Debug/Release，编译运行
@@ -189,30 +190,30 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 ### 支撑系统
 
 - **BlockType / BlockState**（`scr/chunk/BlockType.h/.cpp`）—— `BlockType` 是 1 字节枚举（AIR/STONE/…）；`BlockProperties::hasAxis` 标记轴向感知方块（目前只有 `BLOCK_WOOD`）。`BlockState` 是 chunk 子系统通用的 2 字节每格记录：低 8 位 `BlockType`，bits 8–11 `BlockOrient`（`ORIENT_PX..ORIENT_NY`=0..5，`ORIENT_NONE=0xF`），bits 12–15 预留（未来水位/生长/光照）。**`BlockType` 是 chunk 子系统内部实现细节** —— Section / Chunk / ChunkManager / `Ray::HitResult::blockState` 都收发 `BlockState`（用 `.type()` 比对 `BLOCK_AIR` 等）；`BlockType` 只在非 chunk 子系统（物品栏、粒子碎屑、UI）露面。`InstanceData` 是 GPU 面向的 **8 字节** 结构：`uint32 packed`（bits 0–3 lx，4–7 ly，8–11 lz，12–14 face，15–18 orient，19–31 预留）+ `uint16 blockType` + `uint16 textureLayer`。用 `InstanceData::makePacked(...)` 编码、`unpackX/Y/Z/Face` 解码。世界坐标 shader 内重建，不存 CPU。
-- **PlacementContext**（`scr/Item.h`）—— `{adjacentPos, hitFace, playerForward}`，由 `Player::tryPlaceBlock` / `tryBreakBlock` 传入 `Item::onRightClick` / `onLeftClick`。`BlockItem::onRightClick` 用 `GetBlockProperties(type).hasAxis` 决定是否从 `hitFace` 推 orient（轴向块如木头）还是写 `ORIENT_NONE`。`BlockFace` 数值 0..5（RIGHT/LEFT/FRONT/BACK/UP/DOWN）刻意与 `BlockOrient` 0..5 相同，`orientFromHitFace` 就是个 `static_cast`。
+- **PlacementContext**（`scr/item/Item.h`）—— `{adjacentPos, hitFace, playerForward}`，由 `Player::tryPlaceBlock` / `tryBreakBlock` 传入 `Item::onRightClick` / `onLeftClick`。`BlockItem::onRightClick` 用 `GetBlockProperties(type).hasAxis` 决定是否从 `hitFace` 推 orient（轴向块如木头）还是写 `ORIENT_NONE`。`BlockFace` 数值 0..5（RIGHT/LEFT/FRONT/BACK/UP/DOWN）刻意与 `BlockOrient` 0..5 相同，`orientFromHitFace` 就是个 `static_cast`。
 - **TerrainGenerator**（`scr/generate/`）—— Perlin 噪声地形。`fillChunkBuffer(BlockState*, ivec2)` 是 worker 用的线程安全路径（无共享可变状态），每格写 `ORIENT_NONE` —— 轴向块由放置侧代码产生，不由世界生成产生。
 - **Collision**（`scr/collision/`）—— `AABB`（玩家碰撞）、`Ray`（方块拾取）、`PhysicsConstants.h`。
-- **Particle**（`scr/particle/`）—— GPU compute shader 粒子（`GPUParticleSystem`）、基于 ECS 的 CPU 粒子（`ECSParticleSystem`），由 `ParticleManager` 管理。
+- **Particle**（`scr/render/particle/`）—— GPU compute shader 粒子（`GPUParticleSystem`）、基于 ECS 的 CPU 粒子（`ECSParticleSystem`），由 `ParticleManager` 管理。
 - **Model**（`scr/mode/`）—— Assimp 模型加载（`Mesh`/`Model`），玩家模型 + 骨骼动画 + 皮肤（`PlayerModel`/`PlayerAnimator`/`SkinManager`）。
 - **UI**（`scr/UI/`）—— `UIManager`（单例）、`UIHotbar`（底部快捷栏）、`UIInventory`（E 键背包面板，原版 inventory.png 度量）、`UISlot`（自包含格子：图标 + 数量角标 + 耐久条）、`UINumber`（用 ascii.png 字形烘焙数量角标）。`UISlot::setContent` 的 `iconTexOverride` 参数让方块物品用等距立方体图标（见下方物品系统）。
-- **Light**（`scr/light/`）—— 体素洪水填充块光照系统：
+- **Light**（`scr/chunk/light/`）—— 体素洪水填充块光照系统（CPU 数据/算法，归在 chunk 下）：
   - `LightSource.h` —— 光源属性静态表（`LightDef`：color/intensity/radius），从 `BlockType` 派生（目前支持萤石和火把）。`kMaxLightRadius=16.0f`。压缩 16-bit 光源坐标（localX:4 + worldY:8 + localZ:4），存在 Section 的 `m_lightSources` 中。
   - `LightCache.h` —— `SectionLightCache`：每 section（16³=4096 格）RGBA8 缓存。`set`/`get`/`maxSet`（逐分量 max-clamp 写入，多源混合用）/`writeRawData`（Task 3 整块回填）。A 通道存到最近光源的**曼哈顿距离**（0=光源格，255=无光照），供增量更新精确计算衰减。
   - `LightPropagation.h/.cpp` —— 体素 BFS 传播引擎。`propagateMultiSource`（多光源同时入队，共享 visited+queue，每格仅访问一次）、`propagateSingle`/`propagateAll`/`propagateRegion`、`propagateOcclusion`/`propagateDeocclusion`（统一「清空+重传播」策略，不再依赖估算）。支持透明方块衰减（水+2，树叶+1 等效距离）。使用 `thread_local` ring buffer + per-source visited 数组。
 - **Shader**（`scr/Shader.h/.cpp`）—— 着色器程序加载。支持 **Program Binary 磁盘缓存**：缓存文件名 = 所有着色器路径拼接的 FNV-1a 哈希（`cache/shaders/<hash>.bin`），命中则直接灌入 GL 程序对象跳过编译链接；文件缺失/驱动变更/校验失败则从源码重编并重写缓存。`force_recompile_shaders` 配置字段（或命令行 `--rebuild-shaders`）可强制忽略缓存全量重编。
-- **DebugUI**（`scr/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板。实时调整手持物品的 first-person TRS（`held_display.json`），值即时写进 `HeldDisplayRegistry`、下一帧生效。含 ImGui 官方 Demo 窗口开关。可见时释放鼠标光标，隐藏时恢复第一人称锁定。
+- **DebugUI**（`scr/debug/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板（受 `IMC_TEST_HARNESS` 控制）。实时调整手持物品的 first-person TRS（`held_display.json`），值即时写进 `HeldDisplayRegistry`、下一帧生效。含 ImGui 官方 Demo 窗口开关。可见时释放鼠标光标，隐藏时恢复第一人称锁定。
 - **TextureMgr**（`scr/TextureMgr.h/.cpp`）—— 从 `assert/textures/` 加载纹理数组，由 `textures_config.json` 配置。
 - **RuntimeConfig**（`scr/RuntimeConfig.h/.cpp`）—— 单例，首次访问时加载 `assert/runtime_config.json`。改 JSON 即可调参，不必重编。支持 **文件热重载**（`HotReload.h`）：每 0.25s 检测文件修改时间，变更时自动重新读入 JSON 覆盖运行时值，解析失败保留旧值自愈。仅对主线程消费的配置即时生效（渲染/光照/AO 等）；worker 线程读取的字段（线程数/渲染半径等启动期一次性值）重读后不生效。当前字段见下。
-- **Profiler**（`scr/Profiler.h/.cpp`）—— 轻量 CPU 分析器。`PROFILE_SCOPE("name")` 计时一个块；`Profiler::frame()`（主循环每次调）在 RuntimeConfig 启用时每秒打印聚合的 top section。
-- **HotReload**（`scr/HotReload.h`）—— 单例 header-only 通用文件热重载机制。`watch(path, callback)` 注册文件+变更回调，`poll()` 每帧主线程调用（0.25s 节流），文件修改时间变化时触发回调。用于 `runtime_config.json` 和 `held_display.json` 的改后即刻生效。
+- **Profiler**（`scr/debug/Profiler.h/.cpp`）—— 轻量 CPU 分析器。`PROFILE_SCOPE("name")` 计时一个块；`Profiler::frame()`（主循环每次调）在 RuntimeConfig 启用时每秒打印聚合的 top section。
+- **HotReload**（`scr/debug/HotReload.h`）—— 单例 header-only 通用文件热重载机制。`watch(path, callback)` 注册文件+变更回调，`poll()` 每帧主线程调用（0.25s 节流），文件修改时间变化时触发回调。用于 `runtime_config.json` 和 `held_display.json` 的改后即刻生效。
 
-### 物品与掉落物系统（`scr/item/`、`scr/entity/`）
+### 物品与掉落物系统（`scr/item/`）
 
 **数据 / 行为分离**（类 UE5 DataAsset）：
 
 - **`ItemDefinition`**（`scr/item/ItemDefinition.h`）—— 物品静态数据资产：id / 显示名 / 图标 / 类别 / 最大堆叠 / 耐久 / 模型类型 / 对应方块类型 / 行为标识。`ItemModelType` 枚举 `EXTRUDED_2D`（挤出 2D 图标）/ `BLOCK_CUBE` / `CUSTOM_MODEL`（外部 OBJ）。运行时字段 `iconTexture`（平面图标）与 `guiIconTexture`（方块等距立方体图标，非方块 = 0）。`isBlockItem()` = `category==BLOCK && blockType!=AIR`。
 - **`ItemStack`**（`scr/item/ItemStack.h`）—— 背包每格 / 掉落物运行时内容：`def` 指针 + count + durability。`empty()` / `sameItem()` / `maxStack()`。
-- **`Item`**（`scr/Item.h`）—— 无状态行为对象，`ItemFactory` 按 `behavior` 字段绑定；对 `ItemStack` 操作（放置减 count、使用减耐久）。
+- **`Item`**（`scr/item/Item.h`）—— 无状态行为对象，`ItemFactory` 按 `behavior` 字段绑定；对 `ItemStack` 操作（放置减 count、使用减耐久）。
 - **`ItemRegistry`**（`scr/item/ItemRegistry.h/.cpp`）—— 单例，加载 `assert/item_registry.json`（jsoncpp 0.5.0 老 API + 注释剥离）。调试模式（`debug_mode`）下只加载 `load_in_debug` 标记物品的图标 GL 纹理，避免全量 600+ 张。图标注册名带 `itemicon_` 前缀避免与方块纹理撞名。`forEachMutable` 供 RenderSystem 回填 `guiIconTexture`。加图标后跑 `python tools/gen_item_registry.py`（合并式，保留手工编辑）。
 
 **方块物品立方体渲染**（`scr/item/BlockItemModel.h/.cpp`）：为 `category==block` 的物品建居中单位立方体，**逐面纹理层走 `BlockFaceType::getTextureLayer`（与地形同源）**，`block_item.vert/frag` 采样方块纹理数组（`sampler2DArray`）。三处使用：
@@ -223,7 +224,7 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 - `BlockItemModelCache` 单例（VAO 不跨 GL 上下文，`initialize` 里 `clear()`）。
 - 自定义 OBJ 物品（`model_type:custom_model` + `model_path`，如 spyglass）：`RenderSystem::getItemModel` 按路径懒加载缓存 `Model`，用模型着色器 `mode.vert/frag` 渲染。
 
-**掉落物**（`scr/entity/DroppedItem.h`、`DroppedItemManager.h/.cpp`）—— 单机本地实体（**不联网同步**）：重力 + AABB 落地 + 旋转/浮动动画 + 靠近玩家自动拾取。**堆叠**：同类掉落物先相互吸引（`ATTRACT_RANGE`）聚拢，再 `mergeNearby` 合并（上限 = `maxStack`）；渲染按 count 分 1~5 视觉层，立方体在 x/z 抖动叠高、挤出卡片沿本地 z 铺开，形成厚度感。破坏方块掉落 / F 键丢弃 / 拖拽丢弃都生成掉落物。
+**掉落物**（`scr/item/DroppedItem.h`、`DroppedItemManager.h/.cpp`）—— 单机本地实体（**不联网同步**）：重力 + AABB 落地 + 旋转/浮动动画 + 靠近玩家自动拾取。**堆叠**：同类掉落物先相互吸引（`ATTRACT_RANGE`）聚拢，再 `mergeNearby` 合并（上限 = `maxStack`）；渲染按 count 分 1~5 视觉层，立方体在 x/z 抖动叠高、挤出卡片沿本地 z 铺开，形成厚度感。破坏方块掉落 / F 键丢弃 / 拖拽丢弃都生成掉落物。
 
 **背包「光标携带」拖拽**（`Player::m_cursorStack` + `World::updateInventory`）：鼠标本身作为一个物品格。长按某格 >0.18s → 该格整栈**脱离**到 `m_cursorStack`（**不占背包格**，源格清空 → 背包腾一格可继续吸附掉落物，故背包开时不再冻结掉落物 update）；光标图标（`UIInventory::m_cursorSlot`，含数量角标）随鼠标移动；释放落到目标格（放下 / 合并 / 交换）或**拖出面板外**（`panelContains` 判定）则丢弃到世界；关背包时 `returnCursorToInventory` 收尾（尽量塞回，塞不下丢出）。`Player` API：`pickUpToCursor` / `placeCursorToSlot` / `dropCursorStack` / `returnCursorToInventory`。
 
@@ -260,7 +261,7 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 - **区块几何**（`scr/chunk/ChunkDimensions.h`）：`CHUNK_WIDTH=16`、`CHUNK_HEIGHT=256`、`CHUNK_DEPTH=16`、`CHUNK_VOLUME=65536`、`SECTION_HEIGHT=16`、`SECTION_COUNT=16`。**此头刻意独立于 `core.h`** 以最小化区块维度变动时的重编范围 —— 只有显式 include 它的文件受影响。
 - **ChunkManager 半径余量**（`scr/chunk/ChunkManager.h`）：`EVICT_MARGIN_CHUNKS=2`（超此释放 GPU slot，CPU 数据留）、`BLOCK_PRELOAD_MARGIN=1`（build 请求外扩一圈，让边缘 chunk 凑齐 4 邻居方块数据投 Task 2）、`UNLOAD_MARGIN_CHUNKS=6`（超此整体卸载 chunk）。
 - **每帧消化预算**（`scr/chunk/ChunkManager.h`）：`MAX_BLOCK_INTEGRATE_PER_FRAME=8`、`MAX_MESH_INTEGRATE_PER_FRAME=4`、`MAX_LIGHT_INTEGRATE_PER_FRAME=2`，把多 worker 同时完成的尖峰摊到多帧。`INFLIGHT_TIMEOUT_SEC=5.0`（在途超时重请求）。
-- **光照**（`scr/light/LightSource.h`）：`kMaxLightRadius=16.0f`（已知光源最大传播半径，增量更新安全界）。光源属性：萤石（暖黄，半径 15）、火把（暖橙，半径 14）。`SectionLightCache::BYTES=16384`（每 section 光照数据 16KB）。
+- **光照**（`scr/chunk/light/LightSource.h`）：`kMaxLightRadius=16.0f`（已知光源最大传播半径，增量更新安全界）。光源属性：萤石（暖黄，半径 15）、火把（暖橙，半径 14）。`SectionLightCache::BYTES=16384`（每 section 光照数据 16KB）。
 - **World**（`scr/core.h` 的 `WorldConstants`）：`WORLD_SEED=114514`、`RENDER_RADIUS=8`（默认，运行时由 RuntimeConfig 覆盖）。注：`RenderConstants::MAX_INSTANCES` 已弃用。
 - **屏幕 / 阴影贴图**（`scr/Data.h`）：`SCR_WIDTH×SCR_HEIGHT = 1200×900`，`SHADOW_WIDTH×SHADOW_HEIGHT = 4096×4096`，`MAX_SHADOW_DISTANCE=180.0`。
 - **网络**（`scr/net/NetCommon.h`）：`MAX_MSG_PAYLOAD=32768`、`DEFAULT_MAX_CLIENTS=32`、`DEFAULT_PORT=60011`（与 CliManager 命令行/菜单默认端口一致）。
@@ -307,13 +308,18 @@ OpenGL 状态是全局的、跨 pass 持续的。**任何一个 pass / 渲染函
 2. **生产者自保**：依赖某状态才能正确工作的 pass，**进入时显式设置**自己需要的状态，不假设上游留对了。典型：写深度的 pass（geometryPass / 阴影深度 pass）进入时显式 `glEnable(GL_DEPTH_TEST)` + `glDepthMask(GL_TRUE)` 再 `glClear(GL_DEPTH_BUFFER_BIT)`——否则上游漏掉的关闭状态会让深度 clear/write 静默失效。
 3. 这两条是「双保险」：配对让状态不泄漏，生产者自保让即便泄漏也不致命。新增任何 pass 都按此办。
 
-### 树内第三方代码
+### 第三方库（`third_party/`）
 
-- `scr/enet/enet.h` —— ENet（UDP 网络库，header-only，`iMc.cpp` 里 `#define ENET_IMPLEMENTATION`）
-- `scr/net/lz4.h` —— LZ4 压缩（网络 + 存档的方块数据压缩）
-- `scr/entt/` —— EnTT ECS 库（header-only，粒子系统用）
-- `scr/imgui/` —— Dear ImGui 即时模式 GUI 库（调试面板用，含 GLFW + OpenGL3 后端）
-- `scr/stb_image.h` / `scr/std_image.cpp` —— stb_image 纹理加载
+详见 `third_party/README.md`（版本/来源/许可证/外部 `D:\library` 依赖清单）。
+
+- `third_party/enet/enet.h` —— ENet（UDP 网络库，header-only，`iMc.cpp` 里 `#define ENET_IMPLEMENTATION`）
+- `third_party/lz4/` —— LZ4 压缩（网络 + 存档的方块数据压缩）
+- `third_party/entt/` —— EnTT ECS 库（header-only，粒子系统用，当前未启用）
+- `third_party/imgui/` —— Dear ImGui 即时模式 GUI 库（调试面板用，含 GLFW + OpenGL3 后端）
+- `third_party/stb/` —— stb_image 纹理加载（`stb_image.h` + `stb_image_impl.cpp`）
+- `third_party/jsoncpp/` —— jsoncpp 0.5.0 源码（头文件保持外置在 `D:\library\libjson\include`）
+- `third_party/renderdoc/renderdoc_app.h` —— RenderDoc in-app API header（`RenderDocCapture` 用）
+- 后续 Vulkan 相关库（volk / VMA 等）约定放 `third_party/vulkan/`
 
 ## 自动化测试与调试工具（`tools/harness/`）
 

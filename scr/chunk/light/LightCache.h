@@ -1,13 +1,13 @@
 ﻿#pragma once
-#include "../core.h"
-#include "../chunk/BlockType.h"
+#include "../../core.h"
+#include "../BlockType.h"
 #include "LightSource.h"
 #include <glm/glm.hpp>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include "../chunk/ChunkDimensions.h"
+#include "../ChunkDimensions.h"
 
 // ── 单 section 光照缓存：16³ = 4096 格，每格 RGBA8 uint32 ──────────
 // 由 Section 持有（通过 shared_ptr 共享，与 BlockBox 模式一致）。

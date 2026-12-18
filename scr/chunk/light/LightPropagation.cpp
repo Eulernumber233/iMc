@@ -1,5 +1,5 @@
 ﻿#include "LightPropagation.h"
-#include "../chunk/ChunkManager.h"
+#include "../ChunkManager.h"
 #include <cmath>
 
 uint64_t LightPropagation::toSectionKey(const glm::ivec3& worldPos) {

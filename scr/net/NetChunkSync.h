@@ -12,7 +12,7 @@
 #include <memory>
 #include <glm/glm.hpp>
 
-#include "../enet/enet.h"
+#include "enet/enet.h"
 class ChunkManager;
 class NetManager;
 struct BlockState;

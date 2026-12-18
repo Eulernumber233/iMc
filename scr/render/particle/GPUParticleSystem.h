@@ -1,9 +1,9 @@
 ﻿#pragma once
-#include "../core.h"
+#include "../../core.h"
 #include "ParticleCommon.h"
-#include "../Shader.h"
+#include "../../Shader.h"
 #include <vector>
-#include "../Camera.h"
+#include "../../Camera.h"
 
 
 

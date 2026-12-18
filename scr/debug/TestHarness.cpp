@@ -16,7 +16,7 @@
 #include "../chunk/ChunkManager.h"
 #include "../chunk/BlockType.h"
 #include "../RuntimeConfig.h"
-#include "../Profiler.h"
+#include "Profiler.h"
 
 #include <json/json.h>
 #include <GLFW/glfw3.h>

@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "Camera.h"
-#include "Item.h"
+#include "item/Item.h"
 #include "item/ItemStack.h"
 #include "UI/UIHotbar.h"
 #include "UI/UIInventory.h"

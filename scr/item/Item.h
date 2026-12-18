@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "chunk/BlockType.h"
+#include "../chunk/BlockType.h"
 #include <string>
 
 // 前向声明：物品栈（运行时每格内容，见 item/ItemStack.h）

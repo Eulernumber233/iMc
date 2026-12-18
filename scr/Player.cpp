@@ -4,7 +4,7 @@
 #include "render/RenderSystem.h"
 #include "UI/UIManager.h"
 #include "item/ItemRegistry.h"
-#include "entity/DroppedItemManager.h"
+#include "item/DroppedItemManager.h"
 #include "collision/PhysicsConstants.h"
 #include "collision/AABB.h"
 #include "RuntimeConfig.h"

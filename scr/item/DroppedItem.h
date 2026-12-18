@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "../core.h"
-#include "../item/ItemStack.h"
+#include "ItemStack.h"
 
 // ── 掉落物实体 ──────────────────────────────────────────────────
 // 世界里的一个掉落物：一个物品栈 + 位置 / 速度 + 动画状态。

@@ -5,7 +5,7 @@
 #include "RenderSystem.h"   // BlockRenderer 完整类型
 #include "../chunk/Section.h"
 #include "../RuntimeConfig.h"
-#include "../Profiler.h"
+#include "../debug/Profiler.h"
 
 #include <algorithm>
 #include <cmath>

@@ -1,5 +1,8 @@
 ﻿#pragma once
-#include "render/ShadowConfig.h"   // 宏必须在任何 #if 之前可见
+#include "TestHarnessConfig.h"
+
+#if IMC_TEST_HARNESS
+#include "../render/ShadowConfig.h"   // 宏必须在任何 #if 之前可见
 
 struct GLFWwindow;
 struct ItemDefinition;
@@ -55,3 +58,4 @@ private:
     bool m_inited   = false;
     bool m_showDemo = false;
 };
+#endif // IMC_TEST_HARNESS

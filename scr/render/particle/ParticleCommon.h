@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "../core.h"
+#include "../../core.h"
 #include <glm/glm.hpp>
 #include <random>
 

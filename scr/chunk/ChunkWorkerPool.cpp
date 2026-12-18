@@ -2,7 +2,7 @@
 #include "Chunk.h"
 #include "../generate/TerrainGenerator.h"
 #include "../save/ChunkSaveManager.h"
-#include "../net/lz4.h"
+#include "lz4/lz4.h"
 #include "../net/NetChunkSync.h"  // ChunkSyncFormat::FLAG_HAS_DATA
 #include <iostream>
 #include <cstring>

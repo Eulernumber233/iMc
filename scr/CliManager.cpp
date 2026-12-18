@@ -17,7 +17,7 @@
 #include <GLFW/glfw3native.h>
 #include <imm.h>
 #pragma comment(lib, "imm32.lib")
-#include "stb_image.h"
+#include "stb/stb_image.h"
 
 namespace {
     constexpr uint16_t DEFAULT_PORT = 60011;

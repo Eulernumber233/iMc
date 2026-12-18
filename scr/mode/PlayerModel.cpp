@@ -1,5 +1,5 @@
 ﻿#include "PlayerModel.h"
-#include "../stb_image.h"
+#include "stb/stb_image.h"
 #include <iostream>
 #include <cmath>
 #include <glm/gtc/constants.hpp>
