@@ -146,7 +146,7 @@ def snapshot_changes(before: dict[str, str], after: dict[str, str]) -> list[dict
 def is_substantive_change(path: str) -> bool:
     """只有源码 / shader / 运行配置算「实质进展」；临时场景、文档不算。"""
     p = path.replace("\\", "/")
-    return p.startswith(("scr/", "shader/", "assert/"))
+    return p.startswith(("src/", "shader/", "assets/"))
 
 
 _SNAPSHOT_EXTS = {
@@ -846,7 +846,7 @@ def update_state(state: dict[str, Any], args, report: dict[str, Any],
 
     # 进度判断：门禁失败 + 没有「实质」文件改动 + 签名不变 → 空转。
     # 实质改动以工作区快照为准；即使 agent 没来得及写报告（max_turns/超时），
-    # 只要 scr/shader/assert 真的变了，就不能判成空转。
+    # 只要 src/shader/assets 真的变了，就不能判成空转。
     substantive = [f for f in actual_files if is_substantive_change(f)]
     no_changes = not substantive and not reported_files
     if (not gate.get("ok")) and no_changes and prev_sig == gate.get("signature"):

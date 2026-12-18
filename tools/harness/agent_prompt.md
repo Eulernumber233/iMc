@@ -101,7 +101,7 @@
   "root_cause": "目前认为的根因（不知道就写未知）",
   "solution": "最终修复方式：为什么这样改、解决了什么",
   "key_changes": [
-    {"file": "scr/render/Xxx.cpp", "symbol": "Foo::Bar", "what": "把 floor 改成带容差的 round，避免页窗口每帧漂移"}
+    {"file": "src/render/Xxx.cpp", "symbol": "Foo::Bar", "what": "把 floor 改成带容差的 round，避免页窗口每帧漂移"}
   ],
   "tools_used": ["imc_harness build", "imc_harness run --scenario shadow_closeup", "RenderDoc Eval 读页表", "Get-Texture 导出 shadowvis"],
   "remaining_issues": ["近景仍有斜纹，下一轮继续"],

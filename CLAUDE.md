@@ -50,9 +50,9 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 
 ### 入口与会话流程
 
-`scr/iMc.cpp` —— 仅做最小工作：导出独显标志（`NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance`）、`#define ENET_IMPLEMENTATION` 引入 ENet 实现、`srand(13)`、构造 `CliManager`、解析命令行、`cli.run()`。
+`src/iMc.cpp` —— 仅做最小工作：导出独显标志（`NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance`）、`#define ENET_IMPLEMENTATION` 引入 ENet 实现、`srand(13)`、构造 `CliManager`、解析命令行、`cli.run()`。
 
-`scr/CliManager.h/.cpp` —— 会话管理器，是真正的程序骨架：
+`src/CliManager.h/.cpp` —— 会话管理器，是真正的程序骨架：
 - **持久化 GL 上下文**：`initPersistentContext()` 创建一个 1×1 隐藏窗口作为持久上下文，纹理等容器对象加载到这里；后续每个游戏窗口都共享它（`glfwCreateWindow(..., m_persistentCtx)`），所以返回主菜单再开新世界不必重载纹理。
 - **菜单循环**（`run()`）：New World / Load Save / LAN Join / Exit。世界选择、种子输入（FNV-1a 把字符串种子哈希成 64 位）、网络模式（Single / Host）都在这里交互式收集到 `SessionConfig`。
 - **命令行直启**：支持 `--host [port]`、`--join <addr> [port]`、`--world <name>`、`--winpos <x> <y>`，跳过交互菜单（用于多开联机调试）。命令行默认端口 **60011**。
@@ -60,7 +60,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 
 ### 核心系统
 
-- **World**（`scr/World.h/.cpp`）—— 顶层编排器。拥有 Player、ChunkManager、RenderSystem、（联网时）NetManager、（非 Join 模式时）ChunkSaveManager。设置 GLFW 输入回调并转发给 Player。`NetMode` 枚举：`None`（单机）/ `Host`（开房）/ `Join`（加入）。
+- **World**（`src/World.h/.cpp`）—— 顶层编排器。拥有 Player、ChunkManager、RenderSystem、（联网时）NetManager、（非 Join 模式时）ChunkSaveManager。设置 GLFW 输入回调并转发给 Player。`NetMode` 枚举：`None`（单机）/ `Host`（开房）/ `Join`（加入）。
   - **构造**：Join 模式不创建存档（种子由服务端分发，客户端不本地持久化）；其余模式创建 `ChunkSaveManager` 并 `createWorld` 或 `openWorld`。
   - **`run()` 初始化顺序**：建 RenderSystem（栈上）→ 建 ChunkManager → **Join 模式必须在 `initialize()` 前 `setNetworkClient(true)`**（否则会走本地地形生成）→ `chunkManager->initialize()` → `netManager->setChunkManager()`。
     - Host：进 800ms 的 `netManager->update()` 循环消化握手（着色器编译等耗时操作期间客户端的 JOIN_REQUEST 不会超时）。
@@ -69,11 +69,11 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
   - **主循环**（每帧严格顺序）：`netManager->update()`（帧首 poll+dispatch）→ `player->update()` → 把本地玩家位置/朝向写入 `NetState` → **`chunkManager->update(camera)`**（含 Task 1/2/3 集成 + `updateLighting` 增量光照传播 + `uploadLightSSBOs` 上传脏光照 section）→ 新世界出生点计算 → `renderSystem.render(..., netManager)` → swap + poll → `Profiler::frame()`。
   - **退出**：保存玩家状态 + `chunkManager->saveAllDirtyChunks()` + 关存档。
 
-- **Player**（`scr/Player.h/.cpp`）—— 整合相机、物理、移动（行走/奔跑/下蹲/观察者模式）、物品栏（hotbar）、方块交互（raycast 放置/破坏）、AABB 碰撞。三段速移动 + 双击冲刺。`getSaveData()` / `loadSaveData(PlayerSaveData)` 做存档；`getPosition()` / `setPosition()` 供网络同步（传送）。第三人称由 `toggleThirdPerson()`（F3）切换。
+- **Player**（`src/Player.h/.cpp`）—— 整合相机、物理、移动（行走/奔跑/下蹲/观察者模式）、物品栏（hotbar）、方块交互（raycast 放置/破坏）、AABB 碰撞。三段速移动 + 双击冲刺。`getSaveData()` / `loadSaveData(PlayerSaveData)` 做存档；`getPosition()` / `setPosition()` 供网络同步（传送）。第三人称由 `toggleThirdPerson()`（F3）切换。
   - **走路镜头抖动**（`updateViewBob`）：仅本地第一人称叠加到相机（`m_viewBobOffset`，不改 `m_position`，故网络对端看不到；第三人称不加，同原版 MC）。相位按水平位移推进（步频同步），垂直 2× 频率、左右 1× 频率、前后随垂直同频；奔跑更强。参数 `view_bob_enabled/scale/run_scale`。
   - **贴地探测**（`updatePhysics`）：落地碰撞把玩家推到地面上方 `PHYSICS_BIAS`(0.001m)，而高帧率下每帧重力下坠量 g·dt² 小于此间隙 → 玩家悬空、`m_onGround` 反复 true/false 抖动（带动落地动画/镜头/模型抖动）。修复：上一帧着地且未上升时强制至少下探 `GROUND_STICK`(0.02m)，保证每帧稳定碰到地面。
 
-- **ChunkManager**（`scr/chunk/ChunkManager.h/.cpp`）—— 区块生命周期编排。**三阶段任务管线**（注意：与旧的 "build + 异步 stitch" 设计不同，已重构为下列三阶段）：
+- **ChunkManager**（`src/chunk/ChunkManager.h/.cpp`）—— 区块生命周期编排。**三阶段任务管线**（注意：与旧的 "build + 异步 stitch" 设计不同，已重构为下列三阶段）：
   - **Task 1（`JOB_BUILD`）**：worker 上跑 `TerrainGenerator::fillChunkBuffer`（或从磁盘 / 网络拿数据）填一个临时整 chunk buffer，再切片成 **16 个 section `BlockBox`**（`ChunkBoxes`），**不含任何 mesh**。结果进 `m_pendingBlockData`，主线程消化后存入 `m_blockReady`（`BlockReadyEntry`，持有 `ChunkBoxes` + 4-bit `neighborBlockReady` 标记哪些邻居方向已就绪）。
   - **Task 2（`JOB_MESH`）**：当一个 chunk **自身和 4 个横向邻居的方块数据都就绪**时，投递 mesh 任务。`MeshBuildInput` 携带自身 16 个 box（直接共享给生成出来的 Section，零拷贝）+ 4 邻居各 16 个 box（`shared_ptr`）。worker 把 self box `setBox` 进 Section，读邻居边界时对邻居对应 section 的 box **持读锁拷出一层**，一次性构建**含全部内部面 + 全部跨 chunk 边界面**的 16 个 section。结果进 `m_pendingMeshResults`。**没有独立的 stitch 阶段** —— 边界在 Task 2 里就一次缝好了，因为 worker 此时能（持读锁安全地）看到邻居方块数据。
   - **状态容器**：
@@ -97,21 +97,21 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
     - **增量光照更新**（`updateLighting`）：`PendingLightChange` 记录方块变动的 old/new BlockType，区分四种情况：空气→光源（新增光源）、光源→空气（移除光源）、空气→不透明（遮挡）、不透明→空气（去遮挡）。统一策略：清空受影响区域 + 找出邻近光源 + 多源合并 BFS 重传播。稠密 chunk 网格 + last-chunk 缓存优化 BFS 内 blockQuery（零哈希查找）。
     - **光源管理**：光源属性从 `BlockType` 静态表派生（`getLightDefForBlock`），遵循「唯一数据源」原则，无独立的 `LightSource` 结构体或光源注册表。压缩光源坐标 16-bit（localX:4 + worldY:8 + localZ:4），存在 Section 的 `m_lightSources` 向量中供 `sourceQuery` 使用。
 
-- **Chunk**（`scr/chunk/Chunk.h/.cpp`）—— `SECTION_COUNT`（HEIGHT=256 时为 16）个 Section 的容器。持有 4 个横向邻居指针（`m_neighbors[4]`，±X/±Z）用于跨 chunk 交互路由，以及 8-bit `m_lightNeighborsReady` 位掩码追踪 Moore 邻居的 loaded 状态供 Task 3 就绪检测。`m_nonEmptyMask` 位掩码：第 i 位置 1 表示 section[i] 有可见面，每次改 mesh 后刷新。`setBlockAndUpdate` 路由到所属 section 并更新 6 邻居（处理跨 section + 跨 chunk）。`isMeshReady()` 区分"方块数据就绪" vs "mesh 完整"。`isLightBfsReady()` 当自身+8 Moore 邻居全部 loaded 时返回 true；`m_lightBfsDone` 标记 Task 3 已完成。
+- **Chunk**（`src/chunk/Chunk.h/.cpp`）—— `SECTION_COUNT`（HEIGHT=256 时为 16）个 Section 的容器。持有 4 个横向邻居指针（`m_neighbors[4]`，±X/±Z）用于跨 chunk 交互路由，以及 8-bit `m_lightNeighborsReady` 位掩码追踪 Moore 邻居的 loaded 状态供 Task 3 就绪检测。`m_nonEmptyMask` 位掩码：第 i 位置 1 表示 section[i] 有可见面，每次改 mesh 后刷新。`setBlockAndUpdate` 路由到所属 section 并更新 6 邻居（处理跨 section + 跨 chunk）。`isMeshReady()` 区分"方块数据就绪" vs "mesh 完整"。`isLightBfsReady()` 当自身+8 Moore 邻居全部 loaded 时返回 true；`m_lightBfsDone` 标记 Task 3 已完成。
 
-- **Section**（`scr/chunk/Section.h/.cpp`）—— GPU mesh 存储单元。持有：
-  - `m_box: std::shared_ptr<BlockBox>` —— section 的 16-bit/格 方块状态数据 + 一把读写锁，打包在 `BlockBox`（`scr/chunk/BlockBox.h`）里（见下方「区块数据唯一来源」）。方块数组每格低 8 位 `BlockType`，bits 8–11 `orient`，bits 12–15 预留。公开 API **只认 `BlockState`** —— `getBlock` 返回 `BlockState`，`setBlock(x,y,z, BlockState)` 写完整状态（持 `m_box->mutex` 写锁）。`addFaceLocal(x,y,z, BlockFace, BlockState)` 同理（orient 从 state 读出后塞进 `InstanceData.packed`）。`shared_ptr` 让 `adoptFrom` / `setBox` 是指针移动而非拷贝。Section 显式禁拷贝（防两个 Section 共享同一 box）、保留 move。
+- **Section**（`src/chunk/Section.h/.cpp`）—— GPU mesh 存储单元。持有：
+  - `m_box: std::shared_ptr<BlockBox>` —— section 的 16-bit/格 方块状态数据 + 一把读写锁，打包在 `BlockBox`（`src/chunk/BlockBox.h`）里（见下方「区块数据唯一来源」）。方块数组每格低 8 位 `BlockType`，bits 8–11 `orient`，bits 12–15 预留。公开 API **只认 `BlockState`** —— `getBlock` 返回 `BlockState`，`setBlock(x,y,z, BlockState)` 写完整状态（持 `m_box->mutex` 写锁）。`addFaceLocal(x,y,z, BlockFace, BlockState)` 同理（orient 从 state 读出后塞进 `InstanceData.packed`）。`shared_ptr` 让 `adoptFrom` / `setBox` 是指针移动而非拷贝。Section 显式禁拷贝（防两个 Section 共享同一 box）、保留 move。
   - `m_instanceData`（可见面向量）和 `m_PosToInstanceIndex`（`BlockFaceLocKey → index` 映射）。
   - `isEmpty()` 是"无可见面"的权威信号（查 index map，不查 vector）。
   - 增量上传状态机：`m_dirty`（本帧需上传）/ `m_dirtyIndices`（上次上传后改动的索引，供 `ChunkArena::patch`）/ `m_freeSlots`（`BLOCK_ERRER` 占位位置，`addFaceLocal` 复用）/ `m_fullRebuildPending`（强制下次走全量 `reupload`）/ `clearDirty()`（上传成功后重置）。
   - **建图即 reserve**：`rebuildVisibilityInternal` 末尾为 `m_instanceData` 和 `m_PosToInstanceIndex` 各多 reserve 1024 项。这在 worker 线程做，使 Task 2 缝边界面（每 section 最多约 1024 个边界面）时不触发堆分配和 rehash —— 全局 malloc 锁下的堆分配曾是实测瓶颈。
   - **光照数据**：`m_lightData`（`shared_ptr<SectionLightData>`，16³ RGBA8 格，含 RGB + 曼哈顿距离）和 `m_lightSources`（`shared_ptr<vector<uint16_t>>`，压缩光源坐标）。由 Task 3 产出写入，增量更新时通过 swap-and-pop 维护光源列表。`m_lightDirty` 标记光照数据是否有待上传的变更。
 
-- **ChunkArena**（`scr/chunk/ChunkArena.h/.cpp`）—— GPU VBO 分配器。Size-class 分配器，类 `{64, 256, 768, 1536, 3072, 6144, 12288}` 个实例，每类一条 free list；新分配优先从 bump cursor 取，freed slot 留在所属类（不合并，保持 alloc/free O(1)）。分配用 1.5× 超额吸收 section 增长。后备 VBO 可用 `glCopyBufferSubData` 增长且保留所有活 slot 偏移。两条上传路径：
+- **ChunkArena**（`src/chunk/ChunkArena.h/.cpp`）—— GPU VBO 分配器。Size-class 分配器，类 `{64, 256, 768, 1536, 3072, 6144, 12288}` 个实例，每类一条 free list；新分配优先从 bump cursor 取，freed slot 留在所属类（不合并，保持 alloc/free O(1)）。分配用 1.5× 超额吸收 section 增长。后备 VBO 可用 `glCopyBufferSubData` 增长且保留所有活 slot 偏移。两条上传路径：
   - `reupload(slot, data, count)` —— 全量 `glBufferSubData`；count 超容量则换更大 size class。
   - `patch(slot, data, dirtyIndices, indexCount, newCount)` —— 增量上传。用 `GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT`（无 `INVALIDATE_RANGE`，未触碰字节保留旧 GPU 值）map `[minIdx, maxIdx]` 一次，只写脏位置，unmap。**调用方须保证 GPU 当前没在读该 slot** —— `ChunkManager::update` 在帧首、`RenderSystem::render` 前跑，故成立。
 
-- **ChunkWorkerPool**（`scr/chunk/ChunkWorkerPool.h/.cpp`）—— 线程池（worker 数由 `worker_threads` 决定，0=自动），三种任务：
+- **ChunkWorkerPool**（`src/chunk/ChunkWorkerPool.h/.cpp`）—— 线程池（worker 数由 `worker_threads` 决定，0=自动），三种任务：
   - `JOB_BUILD`（Task 1）：`submitBuild(pos)` → worker 先试 `ChunkSaveManager::loadChunk`，没有则 `TerrainGenerator::fillChunkBuffer`，产出 `BlockDataResult`（纯方块数据）。
   - `JOB_MESH`（Task 2）：`submitMeshBuild(MeshBuildInput)` → worker 用自身 + 4 邻居方块数据构建含边界的 16 个 section，产出 `ChunkBuildResult`。
   - `JOB_LIGHT`（Task 3）：`submitLightBuild(LightBuildInput)` → worker 用 9 区块（自身+8 Moore 邻居）的 BlockBox 做完整光照 BFS，产出 `LightBuildResult`（中心 chunk 的 16 个 section 光照数据 + per-section 光源列表）。BFS 使用 per-source 小 visited 数组（≤31³≈30KB）、可跨邻居传播但仅写中心 chunk 结果。走**独立队列** `m_lightJobs` + `m_lightJobRunning` 原子互斥（单 worker 消费），与 Task 1/2 队列解耦。
@@ -119,7 +119,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
   - 四把锁：`m_jobMutex`（任务队列）、`m_blockDoneMutex`、`m_meshDoneMutex`、`m_lightDoneMutex`。
   - `setSaveManager(sm)` 让 worker 能在 Task 1 里读盘。
 
-- **RenderSystem**（`scr/render/RenderSystem.h/.cpp`）—— 延迟渲染管线：
+- **RenderSystem**（`src/render/RenderSystem.h/.cpp`）—— 延迟渲染管线：
   1. **G-Buffer pass**（position / normal / albedo / properties）—— 一次 `glMultiDrawElementsIndirect` 画所有可见 section
   2. **HBAO pass**（单帧地平线角 AO）+ AO 时域累积 + blur
   3. **Shadow map pass**（定向光，PCSS+VSSM + CSM 级联阴影映射，最多 4 级）—— 复用同一 MDI 命令缓冲 + 同一 SectionBases SSBO；近处高分辨率、远处低分辨率
@@ -135,7 +135,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 
 历史上 chunk 的方块数据曾有两份：玩家修改的 `Section::m_blocks` 和一份「为邻居 mesh 准备的快照」`Chunk::m_fullBlockData`。这会导致：玩家改了边界方块后，邻居做 Task 2 时读到过期快照，生成出错误的边界可见面（多面 / 缺面）—— 单人模式碰不到，多人服务端会暴露。现已重构为**唯一数据源**：
 
-- **`BlockBox`**（`scr/chunk/BlockBox.h`）：一个 section（16³）的 `std::array<BlockState, 4096> blocks` + 一把 `std::shared_mutex mutex`，打包在一起。含 `shared_mutex` 故不可移动 / 拷贝，**全程只通过 `std::shared_ptr<BlockBox>` 传递**（`ChunkBoxes = array<shared_ptr<BlockBox>, 16>`）。
+- **`BlockBox`**（`src/chunk/BlockBox.h`）：一个 section（16³）的 `std::array<BlockState, 4096> blocks` + 一把 `std::shared_mutex mutex`，打包在一起。含 `shared_mutex` 故不可移动 / 拷贝，**全程只通过 `std::shared_ptr<BlockBox>` 传递**（`ChunkBoxes = array<shared_ptr<BlockBox>, 16>`）。
 - **唯一所有者**：Task 1 产出 box → `m_blockReady` 持有 → Task 2 把 self box 直接 `setBox` 进生成的 Section → `adoptSections` move 进 loaded chunk。**从生成到 loaded 全程同一份 box，无第二份快照。** 玩家修改、邻居读边界、网络序列化、存盘都走它。
 - **锁规则**：
   - 玩家改方块 `Section::setBlock` 持 **写锁**（`unique_lock`）。
@@ -145,7 +145,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 - **生命周期**：worker 投递时拷邻居 `shared_ptr`（引用计数 +1）。即使邻居 chunk 在 worker 读边界期间被卸载，box 也活到读取结束，**不会悬挂**。
 - self box 在本 chunk LOADED 前玩家无法触碰，故 worker 读 / 写 self 不加锁。
 
-### 网络模块（`scr/net/`）
+### 网络模块（`src/net/`）
 
 基于 **ENet**（UDP，可靠/不可靠通道分离）的客户端-服务端局域网联机。Host 是权威端（持有存档），Join 是纯客户端（不落盘，从服务端拿种子和区块）。
 
@@ -169,7 +169,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
   - chunk 序列化：每 section 用 LZ4 压缩 4096 个 `BlockState`，`FLAG_HAS_DATA` 区分全空气 section。
 - **NetSerializer**（`NetSerializer.h`）—— `MemoryStream` + 各类型读写（含 `glm::vec3`、`BlockState`）。
 
-### 存档模块（`scr/save/`）
+### 存档模块（`src/save/`）
 
 Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/world.json` + `saves/<worldName>/region/r.<rx>.<rz>.mca`。
 
@@ -189,34 +189,34 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 
 ### 支撑系统
 
-- **BlockType / BlockState**（`scr/chunk/BlockType.h/.cpp`）—— `BlockType` 是 1 字节枚举（AIR/STONE/…）；`BlockProperties::hasAxis` 标记轴向感知方块（目前只有 `BLOCK_WOOD`）。`BlockState` 是 chunk 子系统通用的 2 字节每格记录：低 8 位 `BlockType`，bits 8–11 `BlockOrient`（`ORIENT_PX..ORIENT_NY`=0..5，`ORIENT_NONE=0xF`），bits 12–15 预留（未来水位/生长/光照）。**`BlockType` 是 chunk 子系统内部实现细节** —— Section / Chunk / ChunkManager / `Ray::HitResult::blockState` 都收发 `BlockState`（用 `.type()` 比对 `BLOCK_AIR` 等）；`BlockType` 只在非 chunk 子系统（物品栏、粒子碎屑、UI）露面。`InstanceData` 是 GPU 面向的 **8 字节** 结构：`uint32 packed`（bits 0–3 lx，4–7 ly，8–11 lz，12–14 face，15–18 orient，19–31 预留）+ `uint16 blockType` + `uint16 textureLayer`。用 `InstanceData::makePacked(...)` 编码、`unpackX/Y/Z/Face` 解码。世界坐标 shader 内重建，不存 CPU。
-- **PlacementContext**（`scr/item/Item.h`）—— `{adjacentPos, hitFace, playerForward}`，由 `Player::tryPlaceBlock` / `tryBreakBlock` 传入 `Item::onRightClick` / `onLeftClick`。`BlockItem::onRightClick` 用 `GetBlockProperties(type).hasAxis` 决定是否从 `hitFace` 推 orient（轴向块如木头）还是写 `ORIENT_NONE`。`BlockFace` 数值 0..5（RIGHT/LEFT/FRONT/BACK/UP/DOWN）刻意与 `BlockOrient` 0..5 相同，`orientFromHitFace` 就是个 `static_cast`。
-- **TerrainGenerator**（`scr/generate/`）—— Perlin 噪声地形。`fillChunkBuffer(BlockState*, ivec2)` 是 worker 用的线程安全路径（无共享可变状态），每格写 `ORIENT_NONE` —— 轴向块由放置侧代码产生，不由世界生成产生。
-- **Collision**（`scr/collision/`）—— `AABB`（玩家碰撞）、`Ray`（方块拾取）、`PhysicsConstants.h`。
-- **Particle**（`scr/render/particle/`）—— GPU compute shader 粒子（`GPUParticleSystem`）、基于 ECS 的 CPU 粒子（`ECSParticleSystem`），由 `ParticleManager` 管理。
-- **Model**（`scr/mode/`）—— Assimp 模型加载（`Mesh`/`Model`），玩家模型 + 骨骼动画 + 皮肤（`PlayerModel`/`PlayerAnimator`/`SkinManager`）。
-- **UI**（`scr/UI/`）—— `UIManager`（单例）、`UIHotbar`（底部快捷栏）、`UIInventory`（E 键背包面板，原版 inventory.png 度量）、`UISlot`（自包含格子：图标 + 数量角标 + 耐久条）、`UINumber`（用 ascii.png 字形烘焙数量角标）。`UISlot::setContent` 的 `iconTexOverride` 参数让方块物品用等距立方体图标（见下方物品系统）。
-- **Light**（`scr/chunk/light/`）—— 体素洪水填充块光照系统（CPU 数据/算法，归在 chunk 下）：
+- **BlockType / BlockState**（`src/chunk/BlockType.h/.cpp`）—— `BlockType` 是 1 字节枚举（AIR/STONE/…）；`BlockProperties::hasAxis` 标记轴向感知方块（目前只有 `BLOCK_WOOD`）。`BlockState` 是 chunk 子系统通用的 2 字节每格记录：低 8 位 `BlockType`，bits 8–11 `BlockOrient`（`ORIENT_PX..ORIENT_NY`=0..5，`ORIENT_NONE=0xF`），bits 12–15 预留（未来水位/生长/光照）。**`BlockType` 是 chunk 子系统内部实现细节** —— Section / Chunk / ChunkManager / `Ray::HitResult::blockState` 都收发 `BlockState`（用 `.type()` 比对 `BLOCK_AIR` 等）；`BlockType` 只在非 chunk 子系统（物品栏、粒子碎屑、UI）露面。`InstanceData` 是 GPU 面向的 **8 字节** 结构：`uint32 packed`（bits 0–3 lx，4–7 ly，8–11 lz，12–14 face，15–18 orient，19–31 预留）+ `uint16 blockType` + `uint16 textureLayer`。用 `InstanceData::makePacked(...)` 编码、`unpackX/Y/Z/Face` 解码。世界坐标 shader 内重建，不存 CPU。
+- **PlacementContext**（`src/item/Item.h`）—— `{adjacentPos, hitFace, playerForward}`，由 `Player::tryPlaceBlock` / `tryBreakBlock` 传入 `Item::onRightClick` / `onLeftClick`。`BlockItem::onRightClick` 用 `GetBlockProperties(type).hasAxis` 决定是否从 `hitFace` 推 orient（轴向块如木头）还是写 `ORIENT_NONE`。`BlockFace` 数值 0..5（RIGHT/LEFT/FRONT/BACK/UP/DOWN）刻意与 `BlockOrient` 0..5 相同，`orientFromHitFace` 就是个 `static_cast`。
+- **TerrainGenerator**（`src/generate/`）—— Perlin 噪声地形。`fillChunkBuffer(BlockState*, ivec2)` 是 worker 用的线程安全路径（无共享可变状态），每格写 `ORIENT_NONE` —— 轴向块由放置侧代码产生，不由世界生成产生。
+- **Collision**（`src/collision/`）—— `AABB`（玩家碰撞）、`Ray`（方块拾取）、`PhysicsConstants.h`。
+- **Particle**（`src/render/particle/`）—— GPU compute shader 粒子（`GPUParticleSystem`）、基于 ECS 的 CPU 粒子（`ECSParticleSystem`），由 `ParticleManager` 管理。
+- **Model**（`src/model/`）—— Assimp 模型加载（`Mesh`/`Model`），玩家模型 + 骨骼动画 + 皮肤（`PlayerModel`/`PlayerAnimator`/`SkinManager`）。
+- **UI**（`src/UI/`）—— `UIManager`（单例）、`UIHotbar`（底部快捷栏）、`UIInventory`（E 键背包面板，原版 inventory.png 度量）、`UISlot`（自包含格子：图标 + 数量角标 + 耐久条）、`UINumber`（用 ascii.png 字形烘焙数量角标）。`UISlot::setContent` 的 `iconTexOverride` 参数让方块物品用等距立方体图标（见下方物品系统）。
+- **Light**（`src/chunk/light/`）—— 体素洪水填充块光照系统（CPU 数据/算法，归在 chunk 下）：
   - `LightSource.h` —— 光源属性静态表（`LightDef`：color/intensity/radius），从 `BlockType` 派生（目前支持萤石和火把）。`kMaxLightRadius=16.0f`。压缩 16-bit 光源坐标（localX:4 + worldY:8 + localZ:4），存在 Section 的 `m_lightSources` 中。
   - `LightCache.h` —— `SectionLightCache`：每 section（16³=4096 格）RGBA8 缓存。`set`/`get`/`maxSet`（逐分量 max-clamp 写入，多源混合用）/`writeRawData`（Task 3 整块回填）。A 通道存到最近光源的**曼哈顿距离**（0=光源格，255=无光照），供增量更新精确计算衰减。
   - `LightPropagation.h/.cpp` —— 体素 BFS 传播引擎。`propagateMultiSource`（多光源同时入队，共享 visited+queue，每格仅访问一次）、`propagateSingle`/`propagateAll`/`propagateRegion`、`propagateOcclusion`/`propagateDeocclusion`（统一「清空+重传播」策略，不再依赖估算）。支持透明方块衰减（水+2，树叶+1 等效距离）。使用 `thread_local` ring buffer + per-source visited 数组。
-- **Shader**（`scr/Shader.h/.cpp`）—— 着色器程序加载。支持 **Program Binary 磁盘缓存**：缓存文件名 = 所有着色器路径拼接的 FNV-1a 哈希（`cache/shaders/<hash>.bin`），命中则直接灌入 GL 程序对象跳过编译链接；文件缺失/驱动变更/校验失败则从源码重编并重写缓存。`force_recompile_shaders` 配置字段（或命令行 `--rebuild-shaders`）可强制忽略缓存全量重编。
-- **DebugUI**（`scr/debug/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板（受 `IMC_TEST_HARNESS` 控制）。实时调整手持物品的 first-person TRS（`held_display.json`），值即时写进 `HeldDisplayRegistry`、下一帧生效。含 ImGui 官方 Demo 窗口开关。可见时释放鼠标光标，隐藏时恢复第一人称锁定。
-- **TextureMgr**（`scr/TextureMgr.h/.cpp`）—— 从 `assert/textures/` 加载纹理数组，由 `textures_config.json` 配置。
-- **RuntimeConfig**（`scr/RuntimeConfig.h/.cpp`）—— 单例，首次访问时加载 `assert/runtime_config.json`。改 JSON 即可调参，不必重编。支持 **文件热重载**（`HotReload.h`）：每 0.25s 检测文件修改时间，变更时自动重新读入 JSON 覆盖运行时值，解析失败保留旧值自愈。仅对主线程消费的配置即时生效（渲染/光照/AO 等）；worker 线程读取的字段（线程数/渲染半径等启动期一次性值）重读后不生效。当前字段见下。
-- **Profiler**（`scr/debug/Profiler.h/.cpp`）—— 轻量 CPU 分析器。`PROFILE_SCOPE("name")` 计时一个块；`Profiler::frame()`（主循环每次调）在 RuntimeConfig 启用时每秒打印聚合的 top section。
-- **HotReload**（`scr/debug/HotReload.h`）—— 单例 header-only 通用文件热重载机制。`watch(path, callback)` 注册文件+变更回调，`poll()` 每帧主线程调用（0.25s 节流），文件修改时间变化时触发回调。用于 `runtime_config.json` 和 `held_display.json` 的改后即刻生效。
+- **Shader**（`src/Shader.h/.cpp`）—— 着色器程序加载。支持 **Program Binary 磁盘缓存**：缓存文件名 = 所有着色器路径拼接的 FNV-1a 哈希（`cache/shaders/<hash>.bin`），命中则直接灌入 GL 程序对象跳过编译链接；文件缺失/驱动变更/校验失败则从源码重编并重写缓存。`force_recompile_shaders` 配置字段（或命令行 `--rebuild-shaders`）可强制忽略缓存全量重编。
+- **DebugUI**（`src/debug/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板（受 `IMC_TEST_HARNESS` 控制）。实时调整手持物品的 first-person TRS（`held_display.json`），值即时写进 `HeldDisplayRegistry`、下一帧生效。含 ImGui 官方 Demo 窗口开关。可见时释放鼠标光标，隐藏时恢复第一人称锁定。
+- **TextureMgr**（`src/TextureMgr.h/.cpp`）—— 从 `assets/textures/` 加载纹理数组，由 `textures_config.json` 配置。
+- **RuntimeConfig**（`src/RuntimeConfig.h/.cpp`）—— 单例，首次访问时加载 `assets/runtime_config.json`。改 JSON 即可调参，不必重编。支持 **文件热重载**（`HotReload.h`）：每 0.25s 检测文件修改时间，变更时自动重新读入 JSON 覆盖运行时值，解析失败保留旧值自愈。仅对主线程消费的配置即时生效（渲染/光照/AO 等）；worker 线程读取的字段（线程数/渲染半径等启动期一次性值）重读后不生效。当前字段见下。
+- **Profiler**（`src/debug/Profiler.h/.cpp`）—— 轻量 CPU 分析器。`PROFILE_SCOPE("name")` 计时一个块；`Profiler::frame()`（主循环每次调）在 RuntimeConfig 启用时每秒打印聚合的 top section。
+- **HotReload**（`src/debug/HotReload.h`）—— 单例 header-only 通用文件热重载机制。`watch(path, callback)` 注册文件+变更回调，`poll()` 每帧主线程调用（0.25s 节流），文件修改时间变化时触发回调。用于 `runtime_config.json` 和 `held_display.json` 的改后即刻生效。
 
-### 物品与掉落物系统（`scr/item/`）
+### 物品与掉落物系统（`src/item/`）
 
 **数据 / 行为分离**（类 UE5 DataAsset）：
 
-- **`ItemDefinition`**（`scr/item/ItemDefinition.h`）—— 物品静态数据资产：id / 显示名 / 图标 / 类别 / 最大堆叠 / 耐久 / 模型类型 / 对应方块类型 / 行为标识。`ItemModelType` 枚举 `EXTRUDED_2D`（挤出 2D 图标）/ `BLOCK_CUBE` / `CUSTOM_MODEL`（外部 OBJ）。运行时字段 `iconTexture`（平面图标）与 `guiIconTexture`（方块等距立方体图标，非方块 = 0）。`isBlockItem()` = `category==BLOCK && blockType!=AIR`。
-- **`ItemStack`**（`scr/item/ItemStack.h`）—— 背包每格 / 掉落物运行时内容：`def` 指针 + count + durability。`empty()` / `sameItem()` / `maxStack()`。
-- **`Item`**（`scr/item/Item.h`）—— 无状态行为对象，`ItemFactory` 按 `behavior` 字段绑定；对 `ItemStack` 操作（放置减 count、使用减耐久）。
-- **`ItemRegistry`**（`scr/item/ItemRegistry.h/.cpp`）—— 单例，加载 `assert/item_registry.json`（jsoncpp 0.5.0 老 API + 注释剥离）。调试模式（`debug_mode`）下只加载 `load_in_debug` 标记物品的图标 GL 纹理，避免全量 600+ 张。图标注册名带 `itemicon_` 前缀避免与方块纹理撞名。`forEachMutable` 供 RenderSystem 回填 `guiIconTexture`。加图标后跑 `python tools/gen_item_registry.py`（合并式，保留手工编辑）。
+- **`ItemDefinition`**（`src/item/ItemDefinition.h`）—— 物品静态数据资产：id / 显示名 / 图标 / 类别 / 最大堆叠 / 耐久 / 模型类型 / 对应方块类型 / 行为标识。`ItemModelType` 枚举 `EXTRUDED_2D`（挤出 2D 图标）/ `BLOCK_CUBE` / `CUSTOM_MODEL`（外部 OBJ）。运行时字段 `iconTexture`（平面图标）与 `guiIconTexture`（方块等距立方体图标，非方块 = 0）。`isBlockItem()` = `category==BLOCK && blockType!=AIR`。
+- **`ItemStack`**（`src/item/ItemStack.h`）—— 背包每格 / 掉落物运行时内容：`def` 指针 + count + durability。`empty()` / `sameItem()` / `maxStack()`。
+- **`Item`**（`src/item/Item.h`）—— 无状态行为对象，`ItemFactory` 按 `behavior` 字段绑定；对 `ItemStack` 操作（放置减 count、使用减耐久）。
+- **`ItemRegistry`**（`src/item/ItemRegistry.h/.cpp`）—— 单例，加载 `assets/item_registry.json`（jsoncpp 0.5.0 老 API + 注释剥离）。调试模式（`debug_mode`）下只加载 `load_in_debug` 标记物品的图标 GL 纹理，避免全量 600+ 张。图标注册名带 `itemicon_` 前缀避免与方块纹理撞名。`forEachMutable` 供 RenderSystem 回填 `guiIconTexture`。加图标后跑 `python tools/gen_item_registry.py`（合并式，保留手工编辑）。
 
-**方块物品立方体渲染**（`scr/item/BlockItemModel.h/.cpp`）：为 `category==block` 的物品建居中单位立方体，**逐面纹理层走 `BlockFaceType::getTextureLayer`（与地形同源）**，`block_item.vert/frag` 采样方块纹理数组（`sampler2DArray`）。三处使用：
+**方块物品立方体渲染**（`src/item/BlockItemModel.h/.cpp`）：为 `category==block` 的物品建居中单位立方体，**逐面纹理层走 `BlockFaceType::getTextureLayer`（与地形同源）**，`block_item.vert/frag` 采样方块纹理数组（`sampler2DArray`）。三处使用：
 
 1. **背包 / 快捷栏图标**：`RenderSystem::generateBlockIcons()` 在 `initialize()` 末尾用离屏 FBO **等距渲染**成 2D 图标纹理，回填 `guiIconTexture`，UISlot 用 `iconTexOverride` 优先取用。**注意**：FBO 原点在左下、UI 采样按纹理 row0=顶，两者 Y 相反，故 ortho 上下边要对调（`glm::ortho(l,r,top,bottom,...)`，top>bottom）令渲染竖直翻转抵消，否则图标上下颠倒。
 2. **掉落物**（世界空间）；3. **手持**（相机空间）。
@@ -224,13 +224,13 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 - `BlockItemModelCache` 单例（VAO 不跨 GL 上下文，`initialize` 里 `clear()`）。
 - 自定义 OBJ 物品（`model_type:custom_model` + `model_path`，如 spyglass）：`RenderSystem::getItemModel` 按路径懒加载缓存 `Model`，用模型着色器 `mode.vert/frag` 渲染。
 
-**掉落物**（`scr/item/DroppedItem.h`、`DroppedItemManager.h/.cpp`）—— 单机本地实体（**不联网同步**）：重力 + AABB 落地 + 旋转/浮动动画 + 靠近玩家自动拾取。**堆叠**：同类掉落物先相互吸引（`ATTRACT_RANGE`）聚拢，再 `mergeNearby` 合并（上限 = `maxStack`）；渲染按 count 分 1~5 视觉层，立方体在 x/z 抖动叠高、挤出卡片沿本地 z 铺开，形成厚度感。破坏方块掉落 / F 键丢弃 / 拖拽丢弃都生成掉落物。
+**掉落物**（`src/item/DroppedItem.h`、`DroppedItemManager.h/.cpp`）—— 单机本地实体（**不联网同步**）：重力 + AABB 落地 + 旋转/浮动动画 + 靠近玩家自动拾取。**堆叠**：同类掉落物先相互吸引（`ATTRACT_RANGE`）聚拢，再 `mergeNearby` 合并（上限 = `maxStack`）；渲染按 count 分 1~5 视觉层，立方体在 x/z 抖动叠高、挤出卡片沿本地 z 铺开，形成厚度感。破坏方块掉落 / F 键丢弃 / 拖拽丢弃都生成掉落物。
 
 **背包「光标携带」拖拽**（`Player::m_cursorStack` + `World::updateInventory`）：鼠标本身作为一个物品格。长按某格 >0.18s → 该格整栈**脱离**到 `m_cursorStack`（**不占背包格**，源格清空 → 背包腾一格可继续吸附掉落物，故背包开时不再冻结掉落物 update）；光标图标（`UIInventory::m_cursorSlot`，含数量角标）随鼠标移动；释放落到目标格（放下 / 合并 / 交换）或**拖出面板外**（`panelContains` 判定）则丢弃到世界；关背包时 `returnCursorToInventory` 收尾（尽量塞回，塞不下丢出）。`Player` API：`pickUpToCursor` / `placeCursorToSlot` / `dropCursorStack` / `returnCursorToInventory`。
 
 **手持物品（第一人称）**：持物时**隐藏手臂**（否则重叠），物品复用手臂挥手动画——`PlayerModel::advanceHandSwing` 抽出挥手状态机返回 `HandSwing{pitch,roll,lift}`，**每帧只推进一次**（空手→`drawFirstPersonHand` 内部推进；持物→`RenderSystem::renderFirstPersonHand` 推进并把 `swingMat` 叠加到物品变换）。破坏方块 = 长按左键 → 持续挥。
 
-### 运行时配置（`assert/runtime_config.json`）
+### 运行时配置（`assets/runtime_config.json`）
 
 | JSON 字段 | 默认值 | 含义 |
 |---|---|---|
@@ -258,13 +258,13 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 
 ### 关键常量
 
-- **区块几何**（`scr/chunk/ChunkDimensions.h`）：`CHUNK_WIDTH=16`、`CHUNK_HEIGHT=256`、`CHUNK_DEPTH=16`、`CHUNK_VOLUME=65536`、`SECTION_HEIGHT=16`、`SECTION_COUNT=16`。**此头刻意独立于 `core.h`** 以最小化区块维度变动时的重编范围 —— 只有显式 include 它的文件受影响。
-- **ChunkManager 半径余量**（`scr/chunk/ChunkManager.h`）：`EVICT_MARGIN_CHUNKS=2`（超此释放 GPU slot，CPU 数据留）、`BLOCK_PRELOAD_MARGIN=1`（build 请求外扩一圈，让边缘 chunk 凑齐 4 邻居方块数据投 Task 2）、`UNLOAD_MARGIN_CHUNKS=6`（超此整体卸载 chunk）。
-- **每帧消化预算**（`scr/chunk/ChunkManager.h`）：`MAX_BLOCK_INTEGRATE_PER_FRAME=8`、`MAX_MESH_INTEGRATE_PER_FRAME=4`、`MAX_LIGHT_INTEGRATE_PER_FRAME=2`，把多 worker 同时完成的尖峰摊到多帧。`INFLIGHT_TIMEOUT_SEC=5.0`（在途超时重请求）。
-- **光照**（`scr/chunk/light/LightSource.h`）：`kMaxLightRadius=16.0f`（已知光源最大传播半径，增量更新安全界）。光源属性：萤石（暖黄，半径 15）、火把（暖橙，半径 14）。`SectionLightCache::BYTES=16384`（每 section 光照数据 16KB）。
-- **World**（`scr/core.h` 的 `WorldConstants`）：`WORLD_SEED=114514`、`RENDER_RADIUS=8`（默认，运行时由 RuntimeConfig 覆盖）。注：`RenderConstants::MAX_INSTANCES` 已弃用。
-- **屏幕 / 阴影贴图**（`scr/Data.h`）：`SCR_WIDTH×SCR_HEIGHT = 1200×900`，`SHADOW_WIDTH×SHADOW_HEIGHT = 4096×4096`，`MAX_SHADOW_DISTANCE=180.0`。
-- **网络**（`scr/net/NetCommon.h`）：`MAX_MSG_PAYLOAD=32768`、`DEFAULT_MAX_CLIENTS=32`、`DEFAULT_PORT=60011`（与 CliManager 命令行/菜单默认端口一致）。
+- **区块几何**（`src/chunk/ChunkDimensions.h`）：`CHUNK_WIDTH=16`、`CHUNK_HEIGHT=256`、`CHUNK_DEPTH=16`、`CHUNK_VOLUME=65536`、`SECTION_HEIGHT=16`、`SECTION_COUNT=16`。**此头刻意独立于 `core.h`** 以最小化区块维度变动时的重编范围 —— 只有显式 include 它的文件受影响。
+- **ChunkManager 半径余量**（`src/chunk/ChunkManager.h`）：`EVICT_MARGIN_CHUNKS=2`（超此释放 GPU slot，CPU 数据留）、`BLOCK_PRELOAD_MARGIN=1`（build 请求外扩一圈，让边缘 chunk 凑齐 4 邻居方块数据投 Task 2）、`UNLOAD_MARGIN_CHUNKS=6`（超此整体卸载 chunk）。
+- **每帧消化预算**（`src/chunk/ChunkManager.h`）：`MAX_BLOCK_INTEGRATE_PER_FRAME=8`、`MAX_MESH_INTEGRATE_PER_FRAME=4`、`MAX_LIGHT_INTEGRATE_PER_FRAME=2`，把多 worker 同时完成的尖峰摊到多帧。`INFLIGHT_TIMEOUT_SEC=5.0`（在途超时重请求）。
+- **光照**（`src/chunk/light/LightSource.h`）：`kMaxLightRadius=16.0f`（已知光源最大传播半径，增量更新安全界）。光源属性：萤石（暖黄，半径 15）、火把（暖橙，半径 14）。`SectionLightCache::BYTES=16384`（每 section 光照数据 16KB）。
+- **World**（`src/core.h` 的 `WorldConstants`）：`WORLD_SEED=114514`、`RENDER_RADIUS=8`（默认，运行时由 RuntimeConfig 覆盖）。注：`RenderConstants::MAX_INSTANCES` 已弃用。
+- **屏幕 / 阴影贴图**（`src/Data.h`）：`SCR_WIDTH×SCR_HEIGHT = 1200×900`，`SHADOW_WIDTH×SHADOW_HEIGHT = 4096×4096`，`MAX_SHADOW_DISTANCE=180.0`。
+- **网络**（`src/net/NetCommon.h`）：`MAX_MSG_PAYLOAD=32768`、`DEFAULT_MAX_CLIENTS=32`、`DEFAULT_PORT=60011`（与 CliManager 命令行/菜单默认端口一致）。
 
 ### 着色器
 

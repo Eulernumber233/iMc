@@ -23,7 +23,7 @@
 
 ## 当前工作区参数（2026-11-20 23:11 之后）
 
-`assert/runtime_config.json`：
+`assets/runtime_config.json`：
 
 - `vsm_page_world = 8.0`（iter 0 的 A/B 最终选回 8；pageWorld=4 反而让墙面条纹更差）
 - `vsm_page_texels = 128`，L0 texel = 6.25cm
@@ -39,7 +39,7 @@
 - PCF 半影半径下限 1.5 → **3.0 texel**；
 - `searchTexels` 上限 32 → 128 texel。
 
-`scr/render/RenderSystem.cpp`：
+`src/render/RenderSystem.cpp`：
 
 - `disable_temporal_effects=true` 时把 `visFrame=0` 喂给 VSM/CSM 可见度，
   冻结 `frameIndex` 旋转；
@@ -136,7 +136,7 @@ python tools/harness/imc_harness.py run --scenario vsm_stripe_regression --confi
 
 - 不要动 CSM/TAA/HBAO/区块管线/洪水填充光照。
 - VSM 改动保持 `#if IMC_SHADOW_VSM`；宏关闭可编译。
-- 允许改 `assert/runtime_config.json` 的 VSM 参数；每次只改一个变量并记录。
+- 允许改 `assets/runtime_config.json` 的 VSM 参数；每次只改一个变量并记录。
 - 不 commit/push；CRLF + UTF-8 BOM（新 C++ 文件）。
 
 ## 报告要求

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-生成 / 合并 assert/item_registry.json。
+生成 / 合并 assets/item_registry.json。
 
-扫描 assert/minecraft/textures/item/*.png，为每个图标生成一条物品定义。
+扫描 assets/minecraft/textures/item/*.png，为每个图标生成一条物品定义。
 合并式：已存在的条目保留（不覆盖手工编辑），只补新增图标。
 少量"调试子集"条目（DEBUG_OVERRIDES）会被强制写入 / 更新，标记
 load_in_debug=true 并设置正确的 block_type / behavior，供调试模式只加载它们。
@@ -16,9 +16,9 @@ import os
 import sys
 
 REPO_ROOT   = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ICON_DIR    = os.path.join(REPO_ROOT, "assert", "minecraft", "textures", "item")
-ICON_REL    = "assert/minecraft/textures/item"   # 写进 JSON 的工作目录相对路径
-OUT_PATH    = os.path.join(REPO_ROOT, "assert", "item_registry.json")
+ICON_DIR    = os.path.join(REPO_ROOT, "assets", "minecraft", "textures", "item")
+ICON_REL    = "assets/minecraft/textures/item"   # 写进 JSON 的工作目录相对路径
+OUT_PATH    = os.path.join(REPO_ROOT, "assets", "item_registry.json")
 
 # 工具名 token（含则判为 TOOL，有耐久、不可堆叠）
 TOOL_TOKENS = ("sword", "pickaxe", "axe", "shovel", "hoe")
@@ -36,7 +36,7 @@ FOOD_NAMES = {
 # 调试子集：id -> 覆盖字段。这些条目一定 load_in_debug=true。
 # 方块物品设 behavior=block + 对应 block_type，可右键放置到世界。
 # 方块纹理目录（方块物品图标从这里取，item 目录里没有这些方块的图标）
-BLOCK_REL = "assert/minecraft/textures/block"
+BLOCK_REL = "assets/minecraft/textures/block"
 
 DEBUG_OVERRIDES = {
     "stone":       {"category": "block", "behavior": "block", "block_type": "stone",  "max_stack": 64,

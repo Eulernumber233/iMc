@@ -119,7 +119,7 @@ void ItemRegistry::load(const std::string& jsonPath) {
         def.behaviorObj = ItemFactory::getBehavior(def.behavior);
 
         // 按 debug 过滤加载图标 GL 纹理。
-        // TextureMgr basePath = "assert/textures/"，图标在工作目录相对路径 def.iconPath，
+        // TextureMgr basePath = "assets/textures/"，图标在工作目录相对路径 def.iconPath，
         // 用 "../../" 从 basePath 逃回工作目录再拼接。
         if ((!debug || def.loadInDebug) && !def.iconPath.empty()) {
             def.iconTexture = tm->LoadTexture2DManual(def.iconName, "../../" + def.iconPath, false);

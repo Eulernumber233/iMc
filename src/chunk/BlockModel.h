@@ -17,7 +17,7 @@
 //  - CUBE 方块继续走原有的 6 面快速路径，InstanceData 里 MODEL_FLAG 为 0；
 //    模型方块（MODEL_FLAG=1）走 quad 表。两者混在同一个 VBO / 同一个 draw call 里。
 //
-// 模型定义目前从 Blockbench 导出的 OBJ 读取（assert/mode/...），
+// 模型定义目前从 Blockbench 导出的 OBJ 读取（assets/model/...），
 // 手写模型也可以用同一套 ModelQuad 数据结构注册。
 
 // CPU 侧的一个四边形

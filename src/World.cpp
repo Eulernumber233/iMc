@@ -5,7 +5,7 @@
 #include "chunk/BlockModel.h"
 #include "chunk/ChunkDimensions.h"
 #include "collision/PhysicsConstants.h"
-#include "mode/SkinManager.h"
+#include "model/SkinManager.h"
 #include "save/ChunkSaveManager.h"
 #include "RuntimeConfig.h"
 #include "debug/HotReload.h"
@@ -331,7 +331,7 @@ int World::run() {
     }
 
     // 确定本地皮肤路径
-    std::string localSkinPath = "assert/mode/player/wide/steve.png";
+    std::string localSkinPath = "assets/model/player/wide/steve.png";
     m_localSkinName = "Steve";
     if (m_netManager && m_netMode == NetMode::Join) {
         m_localSkinName = m_netManager->getLocalSkinName();

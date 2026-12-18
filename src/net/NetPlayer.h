@@ -1,7 +1,7 @@
 ﻿#pragma once
 
 #include "NetObject.h"
-#include "../mode/PlayerAnimator.h"
+#include "../model/PlayerAnimator.h"
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>

@@ -62,8 +62,8 @@ def _newest_source_mtime(root: Path) -> float:
     newest = 0.0
     paths = [root / "iMc.vcxproj", root / "iMc.vcxproj.filters",
              root / "PropertySheet.props", root / "PropertySheet_debug.props"]
-    paths += list((root / "scr").rglob("*.cpp"))
-    paths += list((root / "scr").rglob("*.h"))
+    paths += list((root / "src").rglob("*.cpp"))
+    paths += list((root / "src").rglob("*.h"))
     for p in paths:
         try:
             newest = max(newest, p.stat().st_mtime)
@@ -211,7 +211,7 @@ class GameProcess:
             #   renderdoccmd capture [options] <executable> [program args]
             # 没有 "--" 分隔符；加了会被当成可执行文件名。
             cmd = [str(rd), "capture",
-                   "-d", str(self.repo),          # 保持 cwd=仓库根（assert/shader 相对路径）
+                   "-d", str(self.repo),          # 保持 cwd=仓库根（assets/shader 相对路径）
                    "-c", str(template), "-w",
                    str(exe), *(args or [])]
         else:

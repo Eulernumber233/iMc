@@ -56,7 +56,7 @@ const RuntimeConfig& RuntimeConfig::get() {
     static bool loaded = false;
     if (!loaded) {
         loaded = true;   // 先置位，避免热重载回调里再进 get() 时重复注册
-        const char* path = "assert/runtime_config.json";
+        const char* path = "assets/runtime_config.json";
         mutableInstance().loadFrom(path);
         // 注册热重载：保存 runtime_config.json 后自动重读。注意——只有「每帧读取」
         // 的字段（view_bob / 光照 / 阴影 / AO / 时间比例 等）会即时生效；render_radius /

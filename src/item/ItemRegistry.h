@@ -6,7 +6,7 @@
 #include <memory>
 
 // ── 物品注册表（单例）────────────────────────────────────────────
-// 加载 assert/item_registry.json 里的全部物品数据资产。调试模式下
+// 加载 assets/item_registry.json 里的全部物品数据资产。调试模式下
 // （RuntimeConfig::debugMode）只加载标记 load_in_debug 的物品图标 GL 纹理，
 // 避免启动时加载全量 600+ 张图。
 //
@@ -17,7 +17,7 @@ public:
     static ItemRegistry& instance();
 
     // 解析 JSON 并加载（按 debug 过滤）图标。需在 GL 上下文就绪后调用。
-    void load(const std::string& jsonPath = "assert/item_registry.json");
+    void load(const std::string& jsonPath = "assets/item_registry.json");
 
     // 按 id 取定义；不存在返回 nullptr。
     const ItemDefinition* get(const std::string& id) const;

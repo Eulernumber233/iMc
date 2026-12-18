@@ -53,8 +53,8 @@ private:
     GLuint m_textureArray = 0;
     std::unordered_map<std::string, int> m_textureLayerIndex; // 名称 → 层索引
 
-    std::string m_basePath = "assert/textures/";
-    std::string m_configPath = "assert/textures/textures_config.json";
+    std::string m_basePath = "assets/textures/";
+    std::string m_configPath = "assets/textures/textures_config.json";
     static std::shared_ptr<TextureMgr> m_instance;
 
     TextureMgr() {

@@ -11,7 +11,7 @@
 //
 // 用法：
 //   1) 在配置类首次加载时注册（只注册一次）：
-//        HotReload::instance().watch("assert/xxx.json",
+//        HotReload::instance().watch("assets/xxx.json",
 //            []{ SomeConfig::reloadFromDisk(); });
 //   2) 主循环每帧调一次：HotReload::instance().poll();
 //      poll 内部按 m_pollIntervalSec 节流（默认 0.25s 才真正 stat 一次磁盘），

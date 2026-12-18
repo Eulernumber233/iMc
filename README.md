@@ -77,7 +77,7 @@ saves/
 
 ## 物品系统
 
-物品采用**数据 / 行为分离**设计（类 UE5 DataAsset）：`ItemDefinition`（静态数据，`assert/item_registry.json` 驱动）+ `ItemStack`（每格运行时内容）+ 无状态 `Item` 行为对象。
+物品采用**数据 / 行为分离**设计（类 UE5 DataAsset）：`ItemDefinition`（静态数据，`assets/item_registry.json` 驱动）+ `ItemStack`（每格运行时内容）+ 无状态 `Item` 行为对象。
 
 - **方块物品立方体**：方块类物品在背包、掉落物、手持三处都渲染成真正的 3D 立方体（逐面纹理与地形同源）。背包图标由离屏 FBO 等距渲染成小纹理缓存；缺纹理的方块自动退回 2D 挤出图标。
 - **掉落物堆叠**：地上的同种掉落物会相互吸引聚拢并合并（上限为该物品的最大堆叠数），并按数量叠出可见厚度。
@@ -175,7 +175,7 @@ iMc.exe --winpos 100 100              # 指定窗口初始位置
 
 ## 运行时配置
 
-无需重新编译即可调参——编辑 `assert/runtime_config.json`（保存后自动热重载，即刻生效，无需重启）：
+无需重新编译即可调参——编辑 `assets/runtime_config.json`（保存后自动热重载，即刻生效，无需重启）：
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -200,7 +200,7 @@ iMc.exe --winpos 100 100              # 指定窗口初始位置
 
 ```
 iMc/
-├── scr/                       # 源代码
+├── src/                       # 源代码
 │   ├── iMc.cpp                # 程序入口（独显标志 + ENet 实现 + CliManager）
 │   ├── CliManager.h/.cpp      # 会话/菜单管理、窗口创建、持久 GL 上下文
 │   ├── World.h/.cpp           # 顶层世界：主循环、子系统编排、输入分发
@@ -218,16 +218,16 @@ iMc/
 │   ├── save/                  # 世界存档（ChunkSaveManager / RegionFile）
 │   ├── generate/              # 地形生成（Noise / TerrainGenerator）
 │   ├── collision/             # 碰撞检测（AABB / Ray / PhysicsConstants）
-│   ├── mode/                  # 模型与玩家动画（Model / PlayerModel / PlayerAnimator / SkinManager）
+│   ├── model/                 # 模型与玩家动画（Model / PlayerModel / PlayerAnimator / SkinManager）
 │   ├── item/                  # 物品系统（Item / ItemDefinition / ItemStack / ItemRegistry / ItemFactory / ItemModel / BlockItemModel / HeldDisplayRegistry / DroppedItem*）
 │   ├── UI/                    # UI（UIManager / UIHotbar / UIInventory / UISlot / UINumber）
 │   └── debug/                 # 调试/测试（DebugUI / Profiler / HotReload / TestHarness / AutomationServer / RenderDocCapture / TestLights / TestHarnessConfig.h）
 ├── third_party/               # 第三方库（jsoncpp / enet / lz4 / entt / imgui / stb / renderdoc；后续 Vulkan 库）
 ├── scripts/                   # 联机测试脚本（test_*.bat）
 ├── shader/                    # GLSL 着色器（g_buffer / hbao / shadow / deferred_lighting / item / block_item / …）
-├── assert/                    # 资源
+├── assets/                    # 资源
 │   ├── textures/              # 纹理贴图（textures_config.json 配置）
-│   ├── mode/                  # 模型与皮肤
+│   ├── model/                 # 模型与皮肤
 │   ├── minecraft/             # 物品图标等资源
 │   ├── item_registry.json     # 物品注册表
 │   └── runtime_config.json    # 运行时参数

@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "ItemDefinition.h"
 #include "BlockItemModel.h"        // hasValidTextures（有效模型类型判定，与渲染一致）
-#include "../mode/PlayerModel.h"   // FirstPersonHandConfig
+#include "../model/PlayerModel.h"   // FirstPersonHandConfig
 #include "../debug/HotReload.h"
 #include <json/json.h>
 #include <fstream>
@@ -11,7 +11,7 @@
 #include <iostream>
 
 // ── 手持物摆放 / 手臂参数注册表（单例，独立 JSON，热调不重编）──────────
-// 数据源 assert/held_display.json，与 item_registry.json 完全分离——后者由
+// 数据源 assets/held_display.json，与 item_registry.json 完全分离——后者由
 // gen 脚本生成，把 TRS 放进去会被覆盖，故单独一份。
 //
 // 结构（原版「少量模板 + 按需覆盖」的落地）：
@@ -103,7 +103,7 @@ private:
             m_loaded = true;
             load();
             // 注册热重载：保存 held_display.json 后自动重读并即时生效
-            HotReload::instance().watch("assert/held_display.json",
+            HotReload::instance().watch("assets/held_display.json",
                 [] { HeldDisplayRegistry::instance().reload(); });
         }
     }
@@ -165,7 +165,7 @@ private:
         if (a.isMember("swing_lift"))      m_arm.swingLift      = (float)a["swing_lift"].asDouble();
     }
 
-    void load(const std::string& path = "assert/held_display.json") {
+    void load(const std::string& path = "assets/held_display.json") {
         // 重置状态：热重载时清掉上一份，避免 JSON 里删掉的档案/覆盖残留在内存里
         m_profiles.clear();
         m_itemProfile.clear();

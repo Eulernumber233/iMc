@@ -19,8 +19,8 @@
 #include "BlockOutlineRenderer.h"
 #include "../collision/Ray.h"
 #include "../UI/UIManager.h"
-#include "../mode/Model.h"
-#include "../mode/PlayerModel.h"
+#include "../model/Model.h"
+#include "../model/PlayerModel.h"
 #include "particle/ParticleManager.h"
 
 class Player;
@@ -376,7 +376,7 @@ private:
     } };
 
     // 模型
-    Model spyglass{ "assert/mode/spyglass_in_hand_obj/spyglass_in_hand.obj" };
+    Model spyglass{ "assets/model/spyglass_in_hand_obj/spyglass_in_hand.obj" };
 
     // 渲染器组件
     BlockRenderer m_blockRenderer;

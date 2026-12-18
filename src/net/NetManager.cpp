@@ -1,5 +1,5 @@
 ﻿#include "NetManager.h"
-#include "../mode/SkinManager.h"
+#include "../model/SkinManager.h"
 #include "../chunk/ChunkManager.h"
 #include "../chunk/BlockType.h"
 #include "../RuntimeConfig.h"

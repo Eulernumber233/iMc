@@ -253,7 +253,7 @@ GLFWwindow* CliManager::createWindow() {
         return nullptr;
     }
 
-    setWindowIcon(window, "assert/textures/item/Axolotl_Bucket.png");
+    setWindowIcon(window, "assets/textures/item/Axolotl_Bucket.png");
     if (m_winPosX >= 0 && m_winPosY >= 0) {
         glfwSetWindowPos(window, m_winPosX, m_winPosY);
     }

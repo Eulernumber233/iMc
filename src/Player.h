@@ -8,8 +8,8 @@
 #include "collision/AABB.h"
 #include "collision/PhysicsConstants.h"
 #include "Data.h"
-#include "mode/PlayerModel.h"
-#include "mode/PlayerAnimator.h"
+#include "model/PlayerModel.h"
+#include "model/PlayerAnimator.h"
 #include <memory>
 #include <vector>
 #include <functional>
@@ -27,7 +27,7 @@ public:
     Player(std::shared_ptr<Camera> camera, GLFWwindow* window);
 
     // 初始化
-    void initialize(UIManager& uiManager, const std::string& skinPath = "assert/mode/player/wide/steve.png");
+    void initialize(UIManager& uiManager, const std::string& skinPath = "assets/model/player/wide/steve.png");
 
     // 更新玩家状态（包括物理更新）
     void update(float deltaTime, ChunkManager& chunkManager, RenderSystem& renderSystem);

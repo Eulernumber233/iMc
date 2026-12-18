@@ -374,8 +374,8 @@ tools/harness/runs/
 tools/harness/agent_runs/
 tools/harness/__pycache__/
 
-# 测试台源码目录：上面的 [Dd]ebug/ 会误伤 scr/debug/，这里显式取消忽略
-!scr/debug/
-!scr/debug/**
+# 测试台源码目录：上面的 [Dd]ebug/ 会误伤 src/debug/，这里显式取消忽略
+!src/debug/
+!src/debug/**
 # 回归基线截图体积较大，默认不入库（需要时 git add -f）
 tools/harness/baselines/*/

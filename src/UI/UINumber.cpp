@@ -33,7 +33,7 @@ FontAtlas& fontAtlas() {
     a.tried = true;
     int w, h, n;
     stbi_set_flip_vertically_on_load(false);
-    unsigned char* d = stbi_load("assert/minecraft/textures/font/ascii.png", &w, &h, &n, 4);
+    unsigned char* d = stbi_load("assets/minecraft/textures/font/ascii.png", &w, &h, &n, 4);
     if (!d) return a;
     a.px.assign(d, d + (size_t)w * h * 4);
     stbi_image_free(d);

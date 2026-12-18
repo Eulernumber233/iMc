@@ -1,6 +1,6 @@
 ﻿# third_party —— 仓库内第三方库
 
-本目录统一收拢随仓库源码编译的第三方库。项目自己的代码在 `scr/`，不要在这里放业务代码。
+本目录统一收拢随仓库源码编译的第三方库。项目自己的代码在 `src/`，不要在这里放业务代码。
 
 ## 目录约定
 
@@ -14,13 +14,13 @@
 
 | 目录 | 库 / 版本 | 来源 | 许可证 | 用途 / 备注 |
 |---|---|---|---|---|
-| `jsoncpp/src/` | jsoncpp（0.5.0 老 API） | 原 `scr/jsoncpp/` | MIT / Public Domain（见上游文件头） | JSON 解析/写出。**头文件保持外置**：来自 `D:\library\libjson\include\json\`（`#include <json/json.h>`，通过 `PropertySheet*.props` 的 `IncludePath` 引入） |
-| `enet/enet.h` | ENet 2.7.0（header-only，`ENET_IMPLEMENTATION` 在 `scr/iMc.cpp` 定义） | 原 `scr/enet/enet.h` | MIT | 局域网联机 UDP 传输 |
-| `lz4/lz4.c`、`lz4/lz4.h` | LZ4 | 原 `scr/net/lz4.c/.h` | BSD 2-Clause | 网络与存档方块数据压缩 |
-| `entt/` | EnTT 3.4.0（header-only） | 原 `scr/entt/` | MIT | ECS 粒子系统（`ECSParticleSystem` 目前处于未启用状态，保留备用） |
-| `imgui/` | Dear ImGui 1.88（含 GLFW/OpenGL3 后端） | 原 `scr/imgui/` | MIT | 调试面板 `scr/debug/DebugUI.*` 使用 |
-| `stb/stb_image.h`、`stb/stb_image_impl.cpp` | stb_image v2.30 | 原 `scr/stb_image.h`、`scr/std_image.cpp` | Public Domain / MIT（见文件头） | 纹理加载（`STB_IMAGE_IMPLEMENTATION` 在 `stb_image_impl.cpp`） |
-| `renderdoc/renderdoc_app.h` | RenderDoc in-app API header | 原 `scr/debug/renderdoc_app.h`（RenderDoc 官方发行版） | MIT | `RenderDocCapture` 动态加载 `renderdoc.dll` 用（仅测试/调试） |
+| `jsoncpp/src/` | jsoncpp（0.5.0 老 API） | 原 `src/jsoncpp/` | MIT / Public Domain（见上游文件头） | JSON 解析/写出。**头文件保持外置**：来自 `D:\library\libjson\include\json\`（`#include <json/json.h>`，通过 `PropertySheet*.props` 的 `IncludePath` 引入） |
+| `enet/enet.h` | ENet 2.7.0（header-only，`ENET_IMPLEMENTATION` 在 `src/iMc.cpp` 定义） | 原 `src/enet/enet.h` | MIT | 局域网联机 UDP 传输 |
+| `lz4/lz4.c`、`lz4/lz4.h` | LZ4 | 原 `src/net/lz4.c/.h` | BSD 2-Clause | 网络与存档方块数据压缩 |
+| `entt/` | EnTT 3.4.0（header-only） | 原 `src/entt/` | MIT | ECS 粒子系统（`ECSParticleSystem` 目前处于未启用状态，保留备用） |
+| `imgui/` | Dear ImGui 1.88（含 GLFW/OpenGL3 后端） | 原 `src/imgui/` | MIT | 调试面板 `src/debug/DebugUI.*` 使用 |
+| `stb/stb_image.h`、`stb/stb_image_impl.cpp` | stb_image v2.30 | 原 `src/stb_image.h`、`src/std_image.cpp` | Public Domain / MIT（见文件头） | 纹理加载（`STB_IMAGE_IMPLEMENTATION` 在 `stb_image_impl.cpp`） |
+| `renderdoc/renderdoc_app.h` | RenderDoc in-app API header | 原 `src/debug/renderdoc_app.h`（RenderDoc 官方发行版） | MIT | `RenderDocCapture` 动态加载 `renderdoc.dll` 用（仅测试/调试） |
 
 ## 外部预编译依赖（保持在仓库外）
 

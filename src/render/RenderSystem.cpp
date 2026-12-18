@@ -5,8 +5,8 @@
 #include "../TextureMgr.h"
 #include "../UI/UIHotbar.h"
 #include "../Player.h"
-#include "../mode/PlayerModel.h"
-#include "../mode/SkinManager.h"
+#include "../model/PlayerModel.h"
+#include "../model/SkinManager.h"
 #include "stb/stb_image.h"
 #include "../debug/Profiler.h"
 #include "../net/NetManager.h"
@@ -442,10 +442,10 @@ bool RenderSystem::initialize() {
     }
 
     // 远程玩家模型（共享几何体，不同皮肤可后续扩展）
-    m_remotePlayerModel.initialize("assert/mode/player/wide/steve.png");
+    m_remotePlayerModel.initialize("assets/model/player/wide/steve.png");
 
     // 初始化皮肤管理器并预加载所有皮肤纹理
-    SkinManager::instance().init("assert/mode/player/wide");
+    SkinManager::instance().init("assets/model/player/wide");
     loadAllSkinTextures();
 
     // 配置边框

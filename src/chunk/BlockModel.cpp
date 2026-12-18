@@ -225,7 +225,7 @@ void BlockModelRegistry::registerTorch() {
 
     // 站立火把（地面）
     std::vector<ModelQuad> standing =
-        loadObjQuads("assert/mode/template_torch/template_torch.obj", layer);
+        loadObjQuads("assets/model/template_torch/template_torch.obj", layer);
     if (standing.empty()) {
         std::cerr << "[BlockModel] 站立火把 OBJ 加载失败，使用备用盒子" << std::endl;
         standing = makeBoxQuads({0.4375f, 0.0f, 0.4375f},
@@ -235,7 +235,7 @@ void BlockModelRegistry::registerTorch() {
     // 墙上火把。项目里的 template_torch_wall_unlit 与点亮版只有贴图不同，
     // 几何一致，直接复用其 OBJ。
     std::vector<ModelQuad> wall =
-        loadObjQuads("assert/mode/template_torch_wall_unlit/template_torch_wall_unlit.obj", layer);
+        loadObjQuads("assets/model/template_torch_wall_unlit/template_torch_wall_unlit.obj", layer);
     if (wall.empty()) {
         std::cerr << "[BlockModel] 墙上火把 OBJ 加载失败，使用备用盒子" << std::endl;
         wall = makeBoxQuads({0.0f, 0.1875f, 0.4375f},

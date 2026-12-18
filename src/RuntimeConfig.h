@@ -2,7 +2,7 @@
 #include "render/ShadowConfig.h"
 #include <string>
 
-// 运行时可调参数。第一次访问时延迟从 assert/runtime_config.json 加载；
+// 运行时可调参数。第一次访问时延迟从 assets/runtime_config.json 加载；
 // 文件缺失或字段缺失时回退到代码默认值。
 //
 class RuntimeConfig {
@@ -44,7 +44,7 @@ public:
     // （VS 项目属性 → C/C++ → 预处理器定义），不在这里配置。
 
     // 调试模式：为 true 时物品注册表只加载标记了 load_in_debug 的物品图标，
-    // 避免每次启动都加载 assert/minecraft/textures/item 下的全量图标（600+ 张）。
+    // 避免每次启动都加载 assets/minecraft/textures/item 下的全量图标（600+ 张）。
     // 正式发布时置 false 加载全量资源。
     bool debugMode = true;
 

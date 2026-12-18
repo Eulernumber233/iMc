@@ -142,7 +142,7 @@ void DebugUI::buildPanels(const ItemDefinition* heldDef) {
     }
     ImGui::SameLine();
     ImGui::Checkbox("ImGui Demo (learn)", &m_showDemo);
-    ImGui::TextDisabled("After tuning: paste console output back into assert/held_display.json");
+    ImGui::TextDisabled("After tuning: paste console output back into assets/held_display.json");
 
     ImGui::End();
 }
@@ -273,7 +273,7 @@ void DebugUI::printValuesToConsole(const ItemDefinition* heldDef) {
     const FirstPersonHandConfig& a = reg.armMutable();
 
     std::ostringstream os;
-    os << "\n===== held_display current values (paste into assert/held_display.json) =====\n";
+    os << "\n===== held_display current values (paste into assets/held_display.json) =====\n";
     os << "\"arm\": {\n";
     os << "  \"offset\": [" << a.offset.x << ", " << a.offset.y << ", " << a.offset.z << "],\n";
     os << "  \"pitch\": " << a.pitch << ", \"yaw\": " << a.yaw
