@@ -2862,9 +2862,9 @@ bool readTextureToPPM(GLuint tex, GLuint fbo, GLenum attachment, bool isDepth,
 
     namespace fs = std::filesystem;
     std::error_code ec;
-    // path 来自 JSON（UTF-8）。必须用 u8path 转成宽路径，否则 MSVC 会按
-    // 系统 ANSI 代码页解释 UTF-8 字节，导致含中文的目录被写成乱码路径。
-    fs::path out = fs::u8path(path);
+    // path 来自 JSON（UTF-8）。C++20 用 char8_t 字符串构造路径，按 UTF-8 解释，
+    // 否则 MSVC 会按系统 ANSI 代码页解释 UTF-8 字节，导致含中文的目录被写成乱码路径。
+    fs::path out = fs::path(std::u8string(path.begin(), path.end()));
     if (out.has_parent_path()) fs::create_directories(out.parent_path(), ec);
 
     glBindTexture(GL_TEXTURE_2D, tex);

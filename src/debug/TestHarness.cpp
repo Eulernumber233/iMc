@@ -665,19 +665,29 @@ std::string TestHarness::handleCommand(const std::string& line) {
             Json::Value files(Json::arrayValue);
             bool allOk = true;
             for (const auto& pass : passes) {
-                // base 是 JSON 里的 UTF-8 路径；必须用 u8path/u8string 往返，
-                // 否则含中文的目录名会被按 ANSI 代码页写坏。
-                std::filesystem::path out = std::filesystem::u8path(base);
+                // base 是 JSON 里的 UTF-8 路径；C++20 下 u8path/u8string 已改走
+                // char8_t，这里用 u8string 显式往返，避免含中文的目录名被按
+                // ANSI 代码页写坏。
+                auto pathFromUtf8 = [](const std::string& s) {
+                    return std::filesystem::path(std::u8string(s.begin(), s.end()));
+                };
+                auto pathToUtf8 = [](const std::filesystem::path& p) {
+                    const std::u8string u8 = p.u8string();
+                    return std::string(u8.begin(), u8.end());
+                };
+                std::filesystem::path out = pathFromUtf8(base);
                 if (passes.size() > 1) {
-                    out = out.parent_path() / std::filesystem::u8path(
-                        out.stem().u8string() + "_" + pass + out.extension().u8string());
+                    const std::string stem = pathToUtf8(out.stem());
+                    const std::string ext = pathToUtf8(out.extension());
+                    out = out.parent_path() / pathFromUtf8(stem + "_" + pass + ext);
                 }
                 std::string err;
-                bool ok = rs->capturePassToPPM(pass, out.u8string(), &err);
+                const std::string outUtf8 = pathToUtf8(out);
+                bool ok = rs->capturePassToPPM(pass, outUtf8, &err);
                 if (!ok) allOk = false;
                 Json::Value f;
                 f["pass"] = pass;
-                f["path"] = out.u8string();
+                f["path"] = outUtf8;
                 f["ok"] = ok;
                 if (!ok) f["error"] = err;
                 files.append(f);

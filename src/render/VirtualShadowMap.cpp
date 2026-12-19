@@ -1356,8 +1356,8 @@ void VirtualShadowMap::visibilityPass(GLuint gDepth, GLuint gNormal, GLuint blue
 // ─────────────────────────────────────────────────────────────
 bool VirtualShadowMap::dumpStateJson(const std::string& path) const {
     std::error_code ec;
-    // path 为大端无关的 UTF-8 字符串（来自 JSON），用 u8path 正确转宽字符路径。
-    std::filesystem::path out = std::filesystem::u8path(path);
+    // path 为 UTF-8 字符串（来自 JSON），C++20 用 char8_t 字符串构造路径以正确转宽字符。
+    std::filesystem::path out(std::u8string(path.begin(), path.end()));
     if (out.has_parent_path()) std::filesystem::create_directories(out.parent_path(), ec);
 
     std::ofstream f(out, std::ios::binary);

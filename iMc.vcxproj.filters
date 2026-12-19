@@ -231,6 +231,18 @@
     <ClCompile Include="third_party\imgui\imgui_impl_opengl3.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="third_party\imgui\imgui_impl_vulkan.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="third_party\vulkan\volk\volk.c">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="third_party\vulkan\vkbootstrap\VkBootstrap.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="third_party\vulkan\spirv-reflect\spirv_reflect.c">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="third_party\jsoncpp\src\json_reader.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -519,6 +531,27 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="third_party\imgui\imgui_impl_opengl3_loader.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\imgui\imgui_impl_vulkan.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\vulkan\volk\volk.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\vulkan\vma\vk_mem_alloc.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\vulkan\vkbootstrap\VkBootstrap.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\vulkan\vkbootstrap\VkBootstrapDispatch.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\vulkan\spirv-reflect\spirv_reflect.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\vulkan\spirv-reflect\include\spirv\unified1\spirv.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\chunk\light\LightSource.h">

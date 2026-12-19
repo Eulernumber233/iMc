@@ -197,6 +197,10 @@
     <ClCompile Include="third_party\imgui\imgui_demo.cpp" />
     <ClCompile Include="third_party\imgui\imgui_impl_glfw.cpp" />
     <ClCompile Include="third_party\imgui\imgui_impl_opengl3.cpp" />
+    <ClCompile Include="third_party\imgui\imgui_impl_vulkan.cpp" />
+    <ClCompile Include="third_party\vulkan\volk\volk.c" />
+    <ClCompile Include="third_party\vulkan\vkbootstrap\VkBootstrap.cpp" />
+    <ClCompile Include="third_party\vulkan\spirv-reflect\spirv_reflect.c" />
     <ClCompile Include="third_party\jsoncpp\src\json_reader.cpp" />
     <ClCompile Include="third_party\jsoncpp\src\json_value.cpp" />
     <ClCompile Include="third_party\jsoncpp\src\json_writer.cpp" />
@@ -215,6 +219,13 @@
     <ClInclude Include="third_party\imgui\imgui_impl_glfw.h" />
     <ClInclude Include="third_party\imgui\imgui_impl_opengl3.h" />
     <ClInclude Include="third_party\imgui\imgui_impl_opengl3_loader.h" />
+    <ClInclude Include="third_party\imgui\imgui_impl_vulkan.h" />
+    <ClInclude Include="third_party\vulkan\volk\volk.h" />
+    <ClInclude Include="third_party\vulkan\vma\vk_mem_alloc.h" />
+    <ClInclude Include="third_party\vulkan\vkbootstrap\VkBootstrap.h" />
+    <ClInclude Include="third_party\vulkan\vkbootstrap\VkBootstrapDispatch.h" />
+    <ClInclude Include="third_party\vulkan\spirv-reflect\spirv_reflect.h" />
+    <ClInclude Include="third_party\vulkan\spirv-reflect\include\spirv\unified1\spirv.h" />
     <ClInclude Include="src\chunk\BlockBox.h" />
     <ClInclude Include="src\chunk\BlockModel.h" />
     <ClInclude Include="third_party\enet\enet.h" />

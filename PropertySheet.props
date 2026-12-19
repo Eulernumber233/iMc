@@ -3,19 +3,20 @@
   <ImportGroup Label="PropertySheets" />
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <IncludePath>$(ProjectDir)third_party;D:\library\libjson\include;D:\library\assimp-6.0.2\include;D:\library\glm\glm-master;D:\library\glfw\bin\include;D:\library\glew-2.2.0\bin\include;$(IncludePath)</IncludePath>
-    <LibraryPath>D:\library\libjson\lib;D:\library\assimp-6.0.2\lib\Release;D:\library\glfw\bin\Release;D:\library\glew-2.2.0\bin\lib\Release;$(LibraryPath)</LibraryPath>
+    <IncludePath>$(ProjectDir)third_party;$(ProjectDir)third_party\vulkan\volk;$(ProjectDir)third_party\vulkan\vma;$(ProjectDir)third_party\vulkan\vkbootstrap;$(ProjectDir)third_party\vulkan\spirv-reflect;$(ProjectDir)third_party\vulkan\spirv-reflect\include;$(VULKAN_SDK)\Include;D:\library\libjson\include;D:\library\assimp-6.0.2\include;D:\library\glm\glm-master;D:\library\glfw\bin\include;D:\library\glew-2.2.0\bin\include;$(IncludePath)</IncludePath>
+    <LibraryPath>$(VULKAN_SDK)\Lib;D:\library\libjson\lib;D:\library\assimp-6.0.2\lib\Release;D:\library\glfw\bin\Release;D:\library\glew-2.2.0\bin\lib\Release;$(LibraryPath)</LibraryPath>
     <_PropertySheetDisplayName>PropertySheet_release</_PropertySheetDisplayName>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <Link>
-      <AdditionalDependencies>glew32.lib;glfw3.lib;opengl32.lib;unit.lib;assimp-vc143-mt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>glew32.lib;glfw3.lib;opengl32.lib;vulkan-1.lib;unit.lib;assimp-vc143-mt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreBuildEvent>
-      <Command>xcopy /y "$(ProjectDir)\bin\release\*.dll" "$(TargetDir)"</Command>
+      <Command>xcopy /y "$(ProjectDir)\bin\release\*.dll" "$(TargetDir)"
+python "$(ProjectDir)tools\compile_shaders.py"</Command>
     </PreBuildEvent>
     <ClCompile>
-      <LanguageStandard>stdcpp17</LanguageStandard>
+      <LanguageStandard>stdcpp20</LanguageStandard>
       <PreprocessorDefinitions>IMC_TEST_HARNESS=0;GLFW_INCLUDE_NONE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
