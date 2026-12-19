@@ -52,14 +52,14 @@ void UISlot::clear() {
 }
 
 void UISlot::setContent(const std::string& iconName, int count, float durRatio,
-                        GLuint iconTexOverride) {
-    if ((iconName.empty() && iconTexOverride == 0) || count <= 0) { clear(); return; }
+                        TextureHandle iconTexOverride) {
+    if ((iconName.empty() && !iconTexOverride.valid()) || count <= 0) { clear(); return; }
 
-    if (iconTexOverride != 0)
-        m_icon->loadTextureByGLid(iconTexOverride);
+    if (iconTexOverride.valid())
+        m_icon->loadTextureByHandle(iconTexOverride);
     else
         m_icon->loadTextureByTextureName(iconName);
-    m_icon->visible = (m_icon->textureID != 0);
+    m_icon->visible = m_icon->hasTexture();
 
     // 数量角标（右下角）
     m_count->setPixelScale(m_scale);

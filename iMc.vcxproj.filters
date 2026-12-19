@@ -27,7 +27,7 @@
     <ClCompile Include="src\chunk\ChunkManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\chunk\ChunkArena.cpp">
+    <ClCompile Include="src\render\chunk\ChunkArena.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\chunk\Section.cpp">
@@ -54,7 +54,7 @@
     <ClCompile Include="src\render\RenderSystem.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\debug\TestLights.cpp">
+    <ClCompile Include="src\render\debug\TestLights.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\render\VirtualShadowMap.cpp">
@@ -81,13 +81,13 @@
     <ClCompile Include="src\debug\RenderDocCapture.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\Shader.cpp">
+    <ClCompile Include="src\render\gl\Shader.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="third_party\stb\stb_image_impl.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\TextureMgr.cpp">
+    <ClCompile Include="src\render\gl\TextureMgr.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\save\ChunkSaveManager.cpp">
@@ -126,10 +126,25 @@
     <ClCompile Include="src\World.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\model\Mesh.cpp">
+    <ClCompile Include="src\render\gl\GLContext.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\model\Model.cpp">
+    <ClCompile Include="src\render\gl\ShaderOptions.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\ui\UIRenderer.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\model\PlayerModelRenderer.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\chunk\ChunkRenderer.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\model\Mesh.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\model\Model.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\model\PlayerModel.cpp">
@@ -162,10 +177,10 @@
     <ClCompile Include="src\item\ItemFactory.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\item\ItemModel.cpp">
+    <ClCompile Include="src\render\item\ItemModel.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\item\BlockItemModel.cpp">
+    <ClCompile Include="src\render\item\BlockItemModel.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\item\DroppedItemManager.cpp">
@@ -236,7 +251,7 @@
     <ClInclude Include="src\chunk\ChunkManager.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\chunk\ChunkArena.h">
+    <ClInclude Include="src\render\chunk\ChunkArena.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\chunk\Section.h">
@@ -272,7 +287,7 @@
     <ClInclude Include="src\render\ShadowConfig.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\debug\TestLights.h">
+    <ClInclude Include="src\render\debug\TestLights.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\render\VirtualShadowMap.h">
@@ -284,13 +299,13 @@
     <ClInclude Include="src\Camera.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\Shader.h">
+    <ClInclude Include="src\render\gl\Shader.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="third_party\stb\stb_image.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\TextureMgr.h">
+    <ClInclude Include="src\render\gl\TextureMgr.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\save\ChunkSaveManager.h">
@@ -356,13 +371,40 @@
     <ClInclude Include="src\core.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="src\Handles.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\gl\GLCommon.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\gl\ShaderOptions.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\gl\GLContext.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\ui\UIRenderer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\model\PlayerModelRenderer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\chunk\ChunkRenderer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\chunk\SectionGpuSlot.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\model\PlayerHandConfig.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="src\Data.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\model\Mesh.h">
+    <ClInclude Include="src\render\model\Mesh.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\model\Model.h">
+    <ClInclude Include="src\render\model\Model.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\model\PlayerModel.h">
@@ -401,10 +443,10 @@
     <ClInclude Include="src\item\ItemFactory.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\item\ItemModel.h">
+    <ClInclude Include="src\render\item\ItemModel.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\item\BlockItemModel.h">
+    <ClInclude Include="src\render\item\BlockItemModel.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\item\DroppedItem.h">

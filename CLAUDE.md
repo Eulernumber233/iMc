@@ -50,6 +50,8 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 
 ### 入口与会话流程
 
+> **渲染层边界（2026-12 重构）**：`src/render/` 是唯一允许 `#include <GL/glew.h>`、调用 `gl*` 或出现 `GLuint/GLenum` 等 GL 类型的地方。`src/core.h` 已剥离 GL/GLFW/Assimp/stb，只保留 glm/STL/常量；上层通过 `src/Handles.h` 的 `TextureHandle` 等句柄与 CPU 数据/事件和渲染层交互。GPU 资源（arena/SSBO/纹理/模型/UI 渲染）全部在 `src/render/` 内部管理。
+
 `src/iMc.cpp` —— 仅做最小工作：导出独显标志（`NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance`）、`#define ENET_IMPLEMENTATION` 引入 ENet 实现、`srand(13)`、构造 `CliManager`、解析命令行、`cli.run()`。
 
 `src/CliManager.h/.cpp` —— 会话管理器，是真正的程序骨架：
@@ -66,7 +68,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
     - Host：进 800ms 的 `netManager->update()` 循环消化握手（着色器编译等耗时操作期间客户端的 JOIN_REQUEST 不会超时）。
     - Join：进最多 15 秒的初始地形同步循环，直到 `getLoadedChunkCount() >= 25`（玩家周围 5×5）。
     - 读档玩家位置 / 皮肤。
-  - **主循环**（每帧严格顺序）：`netManager->update()`（帧首 poll+dispatch）→ `player->update()` → 把本地玩家位置/朝向写入 `NetState` → **`chunkManager->update(camera)`**（含 Task 1/2/3 集成 + `updateLighting` 增量光照传播 + `uploadLightSSBOs` 上传脏光照 section）→ 新世界出生点计算 → `renderSystem.render(..., netManager)` → swap + poll → `Profiler::frame()`。
+  - **主循环**（每帧严格顺序）：`netManager->update()`（帧首 poll+dispatch）→ `player->update()` → 把本地玩家位置/朝向写入 `NetState` → **`chunkManager->update(camera)`**（CPU 侧 Task 1/2/3 集成与活跃区块更新）→ **`chunkManager->updateLighting()`**（CPU 增量光照传播，标记脏 section）→ 新世界出生点计算 → `renderSystem.render(..., netManager)`（开头 `ChunkRenderer::sync` 上传脏 section/光照 SSBO 并构建/剔除 draw list，然后执行各渲染 pass）→ swap + poll → `Profiler::frame()`。
   - **退出**：保存玩家状态 + `chunkManager->saveAllDirtyChunks()` + 关存档。
 
 - **Player**（`src/Player.h/.cpp`）—— 整合相机、物理、移动（行走/奔跑/下蹲/观察者模式）、物品栏（hotbar）、方块交互（raycast 放置/破坏）、AABB 碰撞。三段速移动 + 双击冲刺。`getSaveData()` / `loadSaveData(PlayerSaveData)` 做存档；`getPosition()` / `setPosition()` 供网络同步（传送）。第三人称由 `toggleThirdPerson()`（F3）切换。
@@ -82,17 +84,16 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
     - `m_meshInFlight`（`set<ChunkKey>`）：Task 2 在途。
     - `m_loadedChunks`（`ChunkKey → unique_ptr<Chunk>`）：mesh 完整，可渲染可交互。
     - `m_activeChunks`（`vector<Chunk*>`）：`m_loadedChunks` 中在玩家渲染半径内的子集，逻辑更新 + 渲染候选。
-  - 拥有 GPU `ChunkArena` 和 `SectionKey → Slot` 映射（每 section 一个 slot）。
-  - **每帧流程**：`integrateBlockData`（drain Task 1 结果 → 存入 `m_blockReady` → `notifyNeighborsBlockReady` → `checkAndSubmitMesh` 投递够格的 Task 2，受 `MAX_BLOCK_INTEGRATE_PER_FRAME = 8` 配额）→ `integrateMeshResults`（drain Task 2 结果 → `loadMeshResult` 装入 Chunk 放进 `m_loadedChunks` → `linkNeighbors` → `checkAndSubmitLightBFS` 投递够格的 Task 3，受 `MAX_MESH_INTEGRATE_PER_FRAME = 4` 配额）→ `drainLightResults`（drain Task 3 结果 → 写入 `m_lightCaches` → 标记 dirty，受 `MAX_LIGHT_INTEGRATE_PER_FRAME = 2` 配额）→ `requestMissingChunks`（从中心向外按 Chebyshev 环补满在途队列）→ `updateLighting`（处理增量光照变动 → `uploadLightSSBOs` 上传脏 section 到 GPU）→ `updateActiveChunks` → `rebuildDrawCommands`。
-  - `rebuildDrawCommands`：pass 1 上传脏 section（受 evict 半径与 `m_maxUploadsPerFrame` 过滤）；pass 2 遍历 `m_activeChunks` 构建 indirect 命令缓冲 + 并行的 `m_sectionBases` 数组（上传到 `binding=0` 的 SSBO，shader 内由 `gl_DrawID` 索引）。每 pass（geometry / shadow）发一次 `glMultiDrawElementsIndirect`，命令按 section 粒度。
-  - **GPU slot 驱逐**：超出 `renderRadius + EVICT_MARGIN_CHUNKS` 的 chunk 释放其 section arena slot（`evictFarChunkSlots`），CPU 数据保留；`Section::notifyGpuSlotReleased` 清增量状态，重新入界时强制全量重传。
+  - **不再持有任何 GPU 资源**：原 `ChunkArena` / SSBO / indirect buffer / GPU 视锥剔除 / 光照 SSBO 全部移到 `src/render/chunk/ChunkRenderer`；`ChunkManager` 只通过只读视图（`getActiveChunks` / `getLoadedChunks` / `getCamera` / `getLightCaches` 等）与版本号/释放事件向渲染层提供 CPU 数据。
+  - **每帧流程（CPU 部分）**：`integrateBlockData`（drain Task 1 结果 → 存入 `m_blockReady` → `notifyNeighborsBlockReady` → `checkAndSubmitMesh` 投递够格的 Task 2，受 `MAX_BLOCK_INTEGRATE_PER_FRAME = 8` 配额）→ `integrateMeshResults`（drain Task 2 结果 → `loadMeshResult` 装入 Chunk 放进 `m_loadedChunks` → `linkNeighbors` → `checkAndSubmitLightBFS` 投递够格的 Task 3，受 `MAX_MESH_INTEGRATE_PER_FRAME = 4` 配额）→ `drainLightResults`（drain Task 3 结果 → 写入 `m_lightCaches` → 标记 dirty，受 `MAX_LIGHT_INTEGRATE_PER_FRAME = 2` 配额）→ `requestMissingChunks`（从中心向外按 Chebyshev 环补满在途队列）→ `updateActiveChunks`。GPU 上传与 draw command 构建由 `ChunkRenderer::sync` 在 `RenderSystem::render` 开头完成：上传活跃 chunk 的脏 section（受 evict 半径与 `max_uploads_per_frame` 过滤）→ 上传脏光照 section/查找表到 SSBO → 构建/剔除 indirect 命令缓冲 + `sectionBases`（`binding=0` SSBO，shader 内由 `gl_DrawID` 索引）→ 每 pass（geometry / shadow）发一次 `glMultiDrawElementsIndirect`。
+  - **GPU slot 驱逐**：由 `ChunkRenderer::sync` 执行；超出 `renderRadius + EVICT_MARGIN_CHUNKS` 的 chunk 释放其 section arena slot，CPU 数据保留；`Section::notifyGpuSlotReleased` 清增量状态，重新入界时强制全量重传。
   - **远距离卸载**：超出 `renderRadius + UNLOAD_MARGIN_CHUNKS` 的 chunk 整体卸载（`unloadDistantChunks`），卸载前 dirty chunk 会存盘。
   - **存档集成**：`setSaveManager()`、`saveAllDirtyChunks()`、`doAutoSave()`（按 `auto_save_interval_sec` 定时）。Task 1 在 worker 里会先尝试 `ChunkSaveManager::loadChunk`，磁盘没有才地形生成。
   - **网络集成**：`setNetworkClient(true)` 让客户端跳过本地地形生成；`setNetworkChunkRequester(fn)` 注册回调，缺 chunk 时发 `CHUNK_REQUEST`；`importChunkData(x, z, blocks)` 把网络收到的方块数据塞进管线（绕过生成）；`forceChunkLoad(pos)` 供服务端按需响应。
   - **光照系统集成**：
     - `m_lightCaches`（`unordered_map<uint64_t, SectionLightCache>`）—— CPU 端光照缓存，每 section（16³）存 RGBA8（R/G/B=光色 0–255，A=到最近光源的曼哈顿距离）。由 Task 3 和增量更新两路写入。
-    - `m_lightSSBO`（binding=2）+ `m_sectionMapSSBO`（binding=3）—— GPU 端光照数据扁平数组 + section→offset 查找表。`uploadLightSSBOs` 每帧上传脏 section（走 `m_dirtyLightSections` 集合精确跟踪，不扫全量缓存），支持按需扩容（`glCopyBufferSubData` 保留旧数据）。`bindLightSSBOs` 在延迟光照 pass 前绑定。
-    - `m_dirtyLightSections`（`unordered_set<uint64_t>`）—— 脏光照 section 集合，任何路径修改光照缓存后插入。替代 per-cache 脏标记，避免每帧 O(N) 全量扫描。
+    - **GPU 光照 SSBO 已移入 `ChunkRenderer`**（binding=2 光照数据 + binding=3 section→offset 查找表）；`ChunkRenderer::sync` 读取 `ChunkManager` 暴露的光照缓存/脏集合并上传、管理槽位与按需扩容。延迟光照 pass 通过 `m_chunkRenderer.bindLightSSBOs()` 绑定。
+    - `m_dirtyLightSections`（`unordered_set<uint64_t>`）—— 脏光照 section 集合，任何路径修改光照缓存后插入。替代 per-cache 脏标记，避免每帧 O(N) 全量扫描；由 `ChunkRenderer` 消费后清空。
     - **Task 3（`JOB_LIGHT`）**：当 chunk 自身及 **8 个 Moore 邻居**全部 loaded 时投递。`LightBuildInput` 携带 9 个 chunk 的 BlockBox（shared_ptr 零拷贝），worker 做 3×3 区域完整 BFS，产出 `LightBuildResult`（中心 chunk 的 16 个 section 光照数据 + per-section 光源位置列表）。主线程 `drainLightResults` 消费（受 `MAX_LIGHT_INTEGRATE_PER_FRAME=2` 配额）。
     - **增量光照更新**（`updateLighting`）：`PendingLightChange` 记录方块变动的 old/new BlockType，区分四种情况：空气→光源（新增光源）、光源→空气（移除光源）、空气→不透明（遮挡）、不透明→空气（去遮挡）。统一策略：清空受影响区域 + 找出邻近光源 + 多源合并 BFS 重传播。稠密 chunk 网格 + last-chunk 缓存优化 BFS 内 blockQuery（零哈希查找）。
     - **光源管理**：光源属性从 `BlockType` 静态表派生（`getLightDefForBlock`），遵循「唯一数据源」原则，无独立的 `LightSource` 结构体或光源注册表。压缩光源坐标 16-bit（localX:4 + worldY:8 + localZ:4），存在 Section 的 `m_lightSources` 向量中供 `sourceQuery` 使用。
@@ -102,14 +103,17 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 - **Section**（`src/chunk/Section.h/.cpp`）—— GPU mesh 存储单元。持有：
   - `m_box: std::shared_ptr<BlockBox>` —— section 的 16-bit/格 方块状态数据 + 一把读写锁，打包在 `BlockBox`（`src/chunk/BlockBox.h`）里（见下方「区块数据唯一来源」）。方块数组每格低 8 位 `BlockType`，bits 8–11 `orient`，bits 12–15 预留。公开 API **只认 `BlockState`** —— `getBlock` 返回 `BlockState`，`setBlock(x,y,z, BlockState)` 写完整状态（持 `m_box->mutex` 写锁）。`addFaceLocal(x,y,z, BlockFace, BlockState)` 同理（orient 从 state 读出后塞进 `InstanceData.packed`）。`shared_ptr` 让 `adoptFrom` / `setBox` 是指针移动而非拷贝。Section 显式禁拷贝（防两个 Section 共享同一 box）、保留 move。
   - `m_instanceData`（可见面向量）和 `m_PosToInstanceIndex`（`BlockFaceLocKey → index` 映射）。
+  - `m_gpuSlot` 是 API 中立的 `SectionGpuSlot` POD（offset/capacity/count），真正 GPU 句柄和 arena 在 `render/chunk/`。
   - `isEmpty()` 是"无可见面"的权威信号（查 index map，不查 vector）。
   - 增量上传状态机：`m_dirty`（本帧需上传）/ `m_dirtyIndices`（上次上传后改动的索引，供 `ChunkArena::patch`）/ `m_freeSlots`（`BLOCK_ERRER` 占位位置，`addFaceLocal` 复用）/ `m_fullRebuildPending`（强制下次走全量 `reupload`）/ `clearDirty()`（上传成功后重置）。
   - **建图即 reserve**：`rebuildVisibilityInternal` 末尾为 `m_instanceData` 和 `m_PosToInstanceIndex` 各多 reserve 1024 项。这在 worker 线程做，使 Task 2 缝边界面（每 section 最多约 1024 个边界面）时不触发堆分配和 rehash —— 全局 malloc 锁下的堆分配曾是实测瓶颈。
   - **光照数据**：`m_lightData`（`shared_ptr<SectionLightData>`，16³ RGBA8 格，含 RGB + 曼哈顿距离）和 `m_lightSources`（`shared_ptr<vector<uint16_t>>`，压缩光源坐标）。由 Task 3 产出写入，增量更新时通过 swap-and-pop 维护光源列表。`m_lightDirty` 标记光照数据是否有待上传的变更。
 
-- **ChunkArena**（`src/chunk/ChunkArena.h/.cpp`）—— GPU VBO 分配器。Size-class 分配器，类 `{64, 256, 768, 1536, 3072, 6144, 12288}` 个实例，每类一条 free list；新分配优先从 bump cursor 取，freed slot 留在所属类（不合并，保持 alloc/free O(1)）。分配用 1.5× 超额吸收 section 增长。后备 VBO 可用 `glCopyBufferSubData` 增长且保留所有活 slot 偏移。两条上传路径：
+- **ChunkRenderer**（`src/render/chunk/ChunkRenderer.h/.cpp`）—— 区块 GPU 渲染数据管理器（GL 实现）：拥有 `ChunkArena`、`SectionKey → slot` 映射、indirect buffer、sectionBases SSBO、光照 SSBO、GPU 视锥剔除 compute、VSM caster/几何变更队列。每帧由 `RenderSystem::render` 开头的 `sync(chunkManager)` 拉取 CPU 状态并完成上传/剔除/命令构建。`ChunkManager` 不再依赖 GL。
+
+- **ChunkArena**（`src/render/chunk/ChunkArena.h/.cpp`）—— GPU VBO 分配器。Size-class 分配器，类 `{64, 256, 768, 1536, 3072, 6144, 12288}` 个实例，每类一条 free list；新分配优先从 bump cursor 取，freed slot 留在所属类（不合并，保持 alloc/free O(1)）。分配用 1.5× 超额吸收 section 增长。后备 VBO 可用 `glCopyBufferSubData` 增长且保留所有活 slot 偏移。两条上传路径：
   - `reupload(slot, data, count)` —— 全量 `glBufferSubData`；count 超容量则换更大 size class。
-  - `patch(slot, data, dirtyIndices, indexCount, newCount)` —— 增量上传。用 `GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT`（无 `INVALIDATE_RANGE`，未触碰字节保留旧 GPU 值）map `[minIdx, maxIdx]` 一次，只写脏位置，unmap。**调用方须保证 GPU 当前没在读该 slot** —— `ChunkManager::update` 在帧首、`RenderSystem::render` 前跑，故成立。
+  - `patch(slot, data, dirtyIndices, indexCount, newCount)` —— 增量上传。用 `GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT`（无 `INVALIDATE_RANGE`，未触碰字节保留旧 GPU 值）map `[minIdx, maxIdx]` 一次，只写脏位置，unmap。**调用方须保证 GPU 当前没在读该 slot** —— `ChunkRenderer::sync` 在 `RenderSystem::render` 的最开头（任何绘制之前）跑，故成立。
 
 - **ChunkWorkerPool**（`src/chunk/ChunkWorkerPool.h/.cpp`）—— 线程池（worker 数由 `worker_threads` 决定，0=自动），三种任务：
   - `JOB_BUILD`（Task 1）：`submitBuild(pos)` → worker 先试 `ChunkSaveManager::loadChunk`，没有则 `TerrainGenerator::fillChunkBuffer`，产出 `BlockDataResult`（纯方块数据）。
@@ -119,7 +123,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
   - 四把锁：`m_jobMutex`（任务队列）、`m_blockDoneMutex`、`m_meshDoneMutex`、`m_lightDoneMutex`。
   - `setSaveManager(sm)` 让 worker 能在 Task 1 里读盘。
 
-- **RenderSystem**（`src/render/RenderSystem.h/.cpp`）—— 延迟渲染管线：
+- **RenderSystem**（`src/render/RenderSystem.h/.cpp`）—— 延迟渲染管线（持有 `ChunkRenderer m_chunkRenderer`，每帧 render 开头先 `sync`；通过 `render/gl/` 使用 Shader/TextureMgr，通过 `render/ui/UIRenderer` 画 UI）：
   1. **G-Buffer pass**（position / normal / albedo / properties）—— 一次 `glMultiDrawElementsIndirect` 画所有可见 section
   2. **HBAO pass**（单帧地平线角 AO）+ AO 时域累积 + blur
   3. **Shadow map pass**（定向光，PCSS+VSSM + CSM 级联阴影映射，最多 4 级）—— 复用同一 MDI 命令缓冲 + 同一 SectionBases SSBO；近处高分辨率、远处低分辨率
@@ -128,7 +132,7 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
   6. **正向 pass**：方块选中轮廓、3D 模型、**远程玩家模型**、粒子、UI
   7. blit 到默认帧缓冲上屏
   - **昼夜动态光照**：太阳绕 YZ 平面旋转，`m_sunIntensity` 平滑过渡昼夜，`m_sunWarmth` 控制色温（冷白 ↔ 暖橙）。完全在 RenderSystem 内管理。`toggleWeather()`（G 键）切换天气。
-  - **远程玩家渲染**：`renderRemotePlayers(NetManager*, ...)` 遍历 `NetManager::getPlayers()`，用 `m_remotePlayerModel` + 按皮肤名缓存的纹理（`m_skinTextures`）绘制其他玩家。
+  - **远程玩家渲染**：`renderRemotePlayers(NetManager*, ...)` 遍历 `NetManager::getPlayers()`，用 `m_remotePlayerRenderer`（CPU 几何在 `m_remotePlayerModel`）+ 按皮肤名缓存的纹理（`m_skinTextures`）绘制其他玩家。
   - `BlockRenderer` 用一个绑定到 arena VBO 的 VAO（arena 增长时重绑）。共享面 quad 在静态 VBO+EBO。逐实例属性从 arena 经 `baseInstance` 取：location 5 = `packed`（uint32，含 x/y/z/face/orient），location 7 = `blockType`（uint16），location 8 = `textureLayer`（uint16）。世界空间方块中心在顶点着色器里 `sectionBases[gl_DrawID].xyz + (lx, ly, lz) + 0.5` 重建。geometry / shadow pass 画前都 `glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, sectionBaseSSBO)`。
 
 ### 区块数据唯一来源（`BlockBox` + section 读写锁）
@@ -194,15 +198,16 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 - **TerrainGenerator**（`src/generate/`）—— Perlin 噪声地形。`fillChunkBuffer(BlockState*, ivec2)` 是 worker 用的线程安全路径（无共享可变状态），每格写 `ORIENT_NONE` —— 轴向块由放置侧代码产生，不由世界生成产生。
 - **Collision**（`src/collision/`）—— `AABB`（玩家碰撞）、`Ray`（方块拾取）、`PhysicsConstants.h`。
 - **Particle**（`src/render/particle/`）—— GPU compute shader 粒子（`GPUParticleSystem`）、基于 ECS 的 CPU 粒子（`ECSParticleSystem`），由 `ParticleManager` 管理。
-- **Model**（`src/model/`）—— Assimp 模型加载（`Mesh`/`Model`），玩家模型 + 骨骼动画 + 皮肤（`PlayerModel`/`PlayerAnimator`/`SkinManager`）。
-- **UI**（`src/UI/`）—— `UIManager`（单例）、`UIHotbar`（底部快捷栏）、`UIInventory`（E 键背包面板，原版 inventory.png 度量）、`UISlot`（自包含格子：图标 + 数量角标 + 耐久条）、`UINumber`（用 ascii.png 字形烘焙数量角标）。`UISlot::setContent` 的 `iconTexOverride` 参数让方块物品用等距立方体图标（见下方物品系统）。
+- **Model**（`src/model/` + `src/render/model/`）—— `src/model/` 负责 CPU 模型/动画（`PlayerModel` 几何数据+挥手状态、`PlayerAnimator`、`SkinManager`、`PlayerHandConfig`）；`src/render/model/` 负责 GPU 模型渲染（Assimp 加载的 `Mesh`/`Model`、`PlayerModelRenderer` 的 VAO/VBO/皮肤纹理与绘制）。
+- **UI**（`src/UI/` + `src/render/ui/`）—— `src/UI/` 只保留数据/布局/交互（`UIManager`、`UIHotbar`、`UIInventory`、`UISlot`、`UINumber` 像素缓冲；无 GL）；`src/render/ui/UIRenderer` 遍历组件树完成全部 UI GL 绘制、纹理缓存与 ImGui 无关的 quad 批处理。`UISlot::setContent` 的 `iconTexOverride` 为 `TextureHandle`（方块物品等距立方体图标）。
 - **Light**（`src/chunk/light/`）—— 体素洪水填充块光照系统（CPU 数据/算法，归在 chunk 下）：
   - `LightSource.h` —— 光源属性静态表（`LightDef`：color/intensity/radius），从 `BlockType` 派生（目前支持萤石和火把）。`kMaxLightRadius=16.0f`。压缩 16-bit 光源坐标（localX:4 + worldY:8 + localZ:4），存在 Section 的 `m_lightSources` 中。
   - `LightCache.h` —— `SectionLightCache`：每 section（16³=4096 格）RGBA8 缓存。`set`/`get`/`maxSet`（逐分量 max-clamp 写入，多源混合用）/`writeRawData`（Task 3 整块回填）。A 通道存到最近光源的**曼哈顿距离**（0=光源格，255=无光照），供增量更新精确计算衰减。
   - `LightPropagation.h/.cpp` —— 体素 BFS 传播引擎。`propagateMultiSource`（多光源同时入队，共享 visited+queue，每格仅访问一次）、`propagateSingle`/`propagateAll`/`propagateRegion`、`propagateOcclusion`/`propagateDeocclusion`（统一「清空+重传播」策略，不再依赖估算）。支持透明方块衰减（水+2，树叶+1 等效距离）。使用 `thread_local` ring buffer + per-source visited 数组。
-- **Shader**（`src/Shader.h/.cpp`）—— 着色器程序加载。支持 **Program Binary 磁盘缓存**：缓存文件名 = 所有着色器路径拼接的 FNV-1a 哈希（`cache/shaders/<hash>.bin`），命中则直接灌入 GL 程序对象跳过编译链接；文件缺失/驱动变更/校验失败则从源码重编并重写缓存。`force_recompile_shaders` 配置字段（或命令行 `--rebuild-shaders`）可强制忽略缓存全量重编。
-- **DebugUI**（`src/debug/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板（受 `IMC_TEST_HARNESS` 控制）。实时调整手持物品的 first-person TRS（`held_display.json`），值即时写进 `HeldDisplayRegistry`、下一帧生效。含 ImGui 官方 Demo 窗口开关。可见时释放鼠标光标，隐藏时恢复第一人称锁定。
-- **TextureMgr**（`src/TextureMgr.h/.cpp`）—— 从 `assets/textures/` 加载纹理数组，由 `textures_config.json` 配置。
+- **Shader**（`src/render/gl/Shader.h/.cpp`）—— 着色器程序加载。支持 **Program Binary 磁盘缓存**：缓存文件名 = 所有着色器路径拼接的 FNV-1a 哈希（`cache/shaders/<hash>.bin`），命中则直接灌入 GL 程序对象跳过编译链接；文件缺失/驱动变更/校验失败则从源码重编并重写缓存。`force_recompile_shaders` 配置字段（或命令行 `--rebuild-shaders`）可强制忽略缓存全量重编。
+- **DebugUI**（`src/debug/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板（受 `IMC_TEST_HARNESS` 控制）；ImGui 的 GL 后端调用封装在 `src/render/gl/GLContext.cpp` 的 `debugUiBackend*`。实时调整手持物品的 first-person TRS（`held_display.json`），值即时写进 `HeldDisplayRegistry`、下一帧生效。含 ImGui 官方 Demo 窗口开关。可见时释放鼠标光标，隐藏时恢复第一人称锁定。
+- **TextureMgr**（`src/render/gl/TextureMgr.h/.cpp`）—— 从 `assets/textures/` 加载纹理数组，由 `textures_config.json` 配置。
+- **GLContext / GL 资源初始化**（`src/render/gl/GLContext.h/.cpp`）—— 持久化 GL 上下文创建、GLEW、TextureMgr 加载、纹理层查表回调注册、物品图标纹理加载、视口/呈现、GL 错误轮询与 Dear ImGui OpenGL3 后端封装；`CliManager`/`World`/`TestHarness`/`DebugUI` 只调用这些 API 中立接口。
 - **RuntimeConfig**（`src/RuntimeConfig.h/.cpp`）—— 单例，首次访问时加载 `assets/runtime_config.json`。改 JSON 即可调参，不必重编。支持 **文件热重载**（`HotReload.h`）：每 0.25s 检测文件修改时间，变更时自动重新读入 JSON 覆盖运行时值，解析失败保留旧值自愈。仅对主线程消费的配置即时生效（渲染/光照/AO 等）；worker 线程读取的字段（线程数/渲染半径等启动期一次性值）重读后不生效。当前字段见下。
 - **Profiler**（`src/debug/Profiler.h/.cpp`）—— 轻量 CPU 分析器。`PROFILE_SCOPE("name")` 计时一个块；`Profiler::frame()`（主循环每次调）在 RuntimeConfig 启用时每秒打印聚合的 top section。
 - **HotReload**（`src/debug/HotReload.h`）—— 单例 header-only 通用文件热重载机制。`watch(path, callback)` 注册文件+变更回调，`poll()` 每帧主线程调用（0.25s 节流），文件修改时间变化时触发回调。用于 `runtime_config.json` 和 `held_display.json` 的改后即刻生效。
@@ -211,12 +216,12 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 
 **数据 / 行为分离**（类 UE5 DataAsset）：
 
-- **`ItemDefinition`**（`src/item/ItemDefinition.h`）—— 物品静态数据资产：id / 显示名 / 图标 / 类别 / 最大堆叠 / 耐久 / 模型类型 / 对应方块类型 / 行为标识。`ItemModelType` 枚举 `EXTRUDED_2D`（挤出 2D 图标）/ `BLOCK_CUBE` / `CUSTOM_MODEL`（外部 OBJ）。运行时字段 `iconTexture`（平面图标）与 `guiIconTexture`（方块等距立方体图标，非方块 = 0）。`isBlockItem()` = `category==BLOCK && blockType!=AIR`。
+- **`ItemDefinition`**（`src/item/ItemDefinition.h`）—— 物品静态数据资产：id / 显示名 / 图标 / 类别 / 最大堆叠 / 耐久 / 模型类型 / 对应方块类型 / 行为标识。`ItemModelType` 枚举 `EXTRUDED_2D`（挤出 2D 图标）/ `BLOCK_CUBE` / `CUSTOM_MODEL`（外部 OBJ）。运行时字段 `iconTexture`（平面图标）与 `guiIconTexture`（方块等距立方体图标，非方块 = 无效），均为 API 中立的 `TextureHandle`。`isBlockItem()` = `category==BLOCK && blockType!=AIR`。
 - **`ItemStack`**（`src/item/ItemStack.h`）—— 背包每格 / 掉落物运行时内容：`def` 指针 + count + durability。`empty()` / `sameItem()` / `maxStack()`。
 - **`Item`**（`src/item/Item.h`）—— 无状态行为对象，`ItemFactory` 按 `behavior` 字段绑定；对 `ItemStack` 操作（放置减 count、使用减耐久）。
-- **`ItemRegistry`**（`src/item/ItemRegistry.h/.cpp`）—— 单例，加载 `assets/item_registry.json`（jsoncpp 0.5.0 老 API + 注释剥离）。调试模式（`debug_mode`）下只加载 `load_in_debug` 标记物品的图标 GL 纹理，避免全量 600+ 张。图标注册名带 `itemicon_` 前缀避免与方块纹理撞名。`forEachMutable` 供 RenderSystem 回填 `guiIconTexture`。加图标后跑 `python tools/gen_item_registry.py`（合并式，保留手工编辑）。
+- **`ItemRegistry`**（`src/item/ItemRegistry.h/.cpp`）—— 单例，纯 JSON 加载 `assets/item_registry.json`（jsoncpp 0.5.0 老 API + 注释剥离），不涉及 GL。图标纹理由 `render/gl/GLContext.cpp` 的 `loadItemIcons` 按 `debug_mode`/`load_in_debug` 过滤加载并回填 `TextureHandle iconTexture`；图标注册名带 `itemicon_` 前缀避免与方块纹理撞名。`forEachMutable` 供渲染层回填 `guiIconTexture`。加图标后跑 `python tools/gen_item_registry.py`（合并式，保留手工编辑）。
 
-**方块物品立方体渲染**（`src/item/BlockItemModel.h/.cpp`）：为 `category==block` 的物品建居中单位立方体，**逐面纹理层走 `BlockFaceType::getTextureLayer`（与地形同源）**，`block_item.vert/frag` 采样方块纹理数组（`sampler2DArray`）。三处使用：
+**方块物品立方体渲染**（`src/render/item/BlockItemModel.h/.cpp`）：为 `category==block` 的物品建居中单位立方体，**逐面纹理层走 `BlockFaceType::getTextureLayer`（与地形同源）**，`block_item.vert/frag` 采样方块纹理数组（`sampler2DArray`）。三处使用：
 
 1. **背包 / 快捷栏图标**：`RenderSystem::generateBlockIcons()` 在 `initialize()` 末尾用离屏 FBO **等距渲染**成 2D 图标纹理，回填 `guiIconTexture`，UISlot 用 `iconTexOverride` 优先取用。**注意**：FBO 原点在左下、UI 采样按纹理 row0=顶，两者 Y 相反，故 ortho 上下边要对调（`glm::ortho(l,r,top,bottom,...)`，top>bottom）令渲染竖直翻转抵消，否则图标上下颠倒。
 2. **掉落物**（世界空间）；3. **手持**（相机空间）。
@@ -228,7 +233,7 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 
 **背包「光标携带」拖拽**（`Player::m_cursorStack` + `World::updateInventory`）：鼠标本身作为一个物品格。长按某格 >0.18s → 该格整栈**脱离**到 `m_cursorStack`（**不占背包格**，源格清空 → 背包腾一格可继续吸附掉落物，故背包开时不再冻结掉落物 update）；光标图标（`UIInventory::m_cursorSlot`，含数量角标）随鼠标移动；释放落到目标格（放下 / 合并 / 交换）或**拖出面板外**（`panelContains` 判定）则丢弃到世界；关背包时 `returnCursorToInventory` 收尾（尽量塞回，塞不下丢出）。`Player` API：`pickUpToCursor` / `placeCursorToSlot` / `dropCursorStack` / `returnCursorToInventory`。
 
-**手持物品（第一人称）**：持物时**隐藏手臂**（否则重叠），物品复用手臂挥手动画——`PlayerModel::advanceHandSwing` 抽出挥手状态机返回 `HandSwing{pitch,roll,lift}`，**每帧只推进一次**（空手→`drawFirstPersonHand` 内部推进；持物→`RenderSystem::renderFirstPersonHand` 推进并把 `swingMat` 叠加到物品变换）。破坏方块 = 长按左键 → 持续挥。
+**手持物品（第一人称）**：持物时**隐藏手臂**（否则重叠），物品复用手臂挥手动画——CPU 侧 `PlayerModel::advanceHandSwing` 抽出挥手状态机返回 `HandSwing{pitch,roll,lift}`，`RenderSystem::renderFirstPersonHand` 每帧只推进一次并把 `swingMat`/挥手量交给 `PlayerModelRenderer` 绘制手臂或叠加到物品变换。破坏方块 = 长按左键 → 持续挥。
 
 ### 运行时配置（`assets/runtime_config.json`）
 
@@ -289,7 +294,7 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 
 ### 帧序不变量
 
-`World::run` 每帧在 `renderSystem.render(...)` **之前**调 `m_chunkManager->update(camera)`。这是承重设计：`ChunkArena::patch` 用 `GL_MAP_UNSYNCHRONIZED_BIT`，假设 GPU 当前没在读被 patch 的 slot。因为重入 `update` 时上一帧的绘制保证已完成，故成立。**不要在两个绘制 pass 之间调 `ChunkManager::update`（或任何会到达 `uploadSection` 的东西）。**
+`World::run` 每帧在 `renderSystem.render(...)` 之前调 `m_chunkManager->update(camera)` / `updateLighting()`（均纯 CPU）；`RenderSystem::render` 开头调用 `m_chunkRenderer.sync(chunkManager)` 完成 GPU 上传与 draw list 构建，然后才进入各绘制 pass。这是承重设计：`ChunkArena::patch` 用 `GL_MAP_UNSYNCHRONIZED_BIT`，假设 GPU 当前没在读被 patch 的 slot；sync 位于帧首（上一帧绘制已完成）故成立。**不要在任何绘制 pass 之间调 `ChunkRenderer::sync` / `ChunkManager::update`。**
 
 ### GL 状态约定（改了就要恢复）
 

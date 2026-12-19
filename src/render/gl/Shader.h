@@ -3,7 +3,7 @@
 #define _shADER_H_
 
 
-#include "core.h"
+#include "GLCommon.h"
 #include <vector>
 #include <utility>
 #include <string>

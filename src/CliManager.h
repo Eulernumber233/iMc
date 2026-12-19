@@ -1,6 +1,8 @@
 ﻿#pragma once
 
 #include "World.h"
+
+struct GLFWwindow;
 #include "debug/TestHarnessConfig.h"
 #include <string>
 #include <cstdint>

@@ -2,8 +2,8 @@
 #include "save/ChunkSaveManager.h"
 #include "Data.h"
 #include "RuntimeConfig.h"
-#include "Shader.h"
-#include "TextureMgr.h"
+#include "render/gl/GLContext.h"
+#include "render/gl/ShaderOptions.h"
 #include "item/ItemRegistry.h"
 #include <iostream>
 #include <random>
@@ -11,7 +11,6 @@
 #include <cstdlib>
 #include <windows.h>
 
-#include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
@@ -23,7 +22,7 @@ namespace {
     constexpr uint16_t DEFAULT_PORT = 60011;
 
     void framebufferSizeCallback(GLFWwindow* window, int width, int height) {
-        glViewport(0, 0, width, height);
+        render::gl::setViewport(0, 0, width, height);
     }
 
     bool setWindowIcon(GLFWwindow* window, const char* iconPath) {
@@ -87,10 +86,10 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
             }
         } else if (arg == "--rebuild-shaders") {
             // 强制重编着色器：忽略并删除磁盘缓存，从源码重编后重写缓存（覆盖配置文件）
-            Shader::setForceRecompile(true);
+            setForceRecompileShadersOverride(1);
         } else if (arg == "--no-rebuild-shaders") {
             // 强制走磁盘缓存查找（覆盖配置文件里的 force_recompile_shaders=true）
-            Shader::setForceRecompile(false);
+            setForceRecompileShadersOverride(0);
 #if IMC_TEST_HARNESS
         } else if (arg == "--automation") {
             // 开启 127.0.0.1 自动化控制通道（可选端口，默认 60012）。
@@ -174,84 +173,29 @@ void CliManager::parseAddr(const std::string& line, std::string& ip, uint16_t& p
 // ============================================================================
 
 bool CliManager::initPersistentContext() {
-    if (!glfwInit()) {
-        std::cerr << "GLFW init failed" << std::endl;
+    if (!render::gl::initPersistentContext(&m_persistentCtx)) {
+        m_glfwInitialized = false;
         return false;
     }
     m_glfwInitialized = true;
 
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_DEPTH_BITS, 24);
-
-    m_persistentCtx = glfwCreateWindow(1, 1, "persistent", NULL, NULL);
-    if (!m_persistentCtx) {
-        std::cerr << "Persistent GL context creation failed" << std::endl;
-        glfwTerminate();
-        m_glfwInitialized = false;
-        return false;
-    }
-    glfwMakeContextCurrent(m_persistentCtx);
-    glfwSwapInterval(0);
-
-    glewExperimental = GL_TRUE;
-    if (glewInit() != GLEW_OK) {
-        std::cerr << "GLEW init (persistent) failed" << std::endl;
-        glfwDestroyWindow(m_persistentCtx);
-        m_persistentCtx = nullptr;
-        glfwTerminate();
-        m_glfwInitialized = false;
-        return false;
-    }
-
-    // Preload textures into persistent context; all shared windows will reuse them
-    auto texMgr = TextureMgr::GetInstance();
-    if (RuntimeConfig::get().verboseTextureLoading)
-        std::cout << "[CliManager] Textures loaded into persistent GL context" << std::endl;
-
-    // 加载物品注册表（图标 GL 纹理进持久上下文，随窗口共享）。调试模式下只加载
-    // load_in_debug 标记的少量物品，避免每次启动加载全量 600+ 张图标。
+    // 加载物品注册表（JSON 数据资产），图标纹理随后由渲染层在持久化上下文中加载。
     ItemRegistry::instance().load();
+    render::gl::initPersistentResources();
     return true;
 }
 
 void CliManager::destroyPersistentContext() {
-    if (m_persistentCtx) {
-        glfwMakeContextCurrent(m_persistentCtx);
-        glfwDestroyWindow(m_persistentCtx);
-        m_persistentCtx = nullptr;
-    }
-    if (m_glfwInitialized) {
-        glfwTerminate();
-        m_glfwInitialized = false;
-    }
+    render::gl::shutdownPersistentContext(m_persistentCtx);
+    m_persistentCtx = nullptr;
+    m_glfwInitialized = false;
 }
 
 GLFWwindow* CliManager::createWindow() {
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
-    glfwWindowHint(GLFW_DEPTH_BITS, 24);
-
     // 共享持久化上下文，纹理等容器对象在所有窗口间共享
-    GLFWwindow* window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "Open Window", NULL, m_persistentCtx);
-    if (!window) {
-        std::cerr << "Window creation failed" << std::endl;
-        return nullptr;
-    }
-    glfwMakeContextCurrent(window);
-    glfwSwapInterval(0);
+    GLFWwindow* window = render::gl::createGameWindow(m_persistentCtx);
+    if (!window) return nullptr;
     glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
-
-    glewExperimental = GL_TRUE;
-    if (glewInit() != GLEW_OK) {
-        std::cerr << "GLEW init failed" << std::endl;
-        glfwDestroyWindow(window);
-        return nullptr;
-    }
 
     setWindowIcon(window, "assets/textures/item/Axolotl_Bucket.png");
     if (m_winPosX >= 0 && m_winPosY >= 0) {
@@ -272,13 +216,7 @@ GLFWwindow* CliManager::createWindow() {
 }
 
 void CliManager::destroyWindow(GLFWwindow* window) {
-    if (window) {
-        glfwDestroyWindow(window);
-        // 恢复持久化上下文为 current，确保 GL 操作有有效上下文
-        if (m_persistentCtx) {
-            glfwMakeContextCurrent(m_persistentCtx);
-        }
-    }
+    render::gl::destroyGameWindow(window, m_persistentCtx);
 }
 
 // ============================================================================

@@ -3,7 +3,7 @@
 #include <glm/glm.hpp>
 #include <vector>
 #include <memory>
-#include "../Shader.h"
+#include "gl/Shader.h"
 
 class BlockOutlineRenderer {
 public:

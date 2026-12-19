@@ -8,10 +8,8 @@
 #include <queue>
 #include <glm/glm.hpp>
 #include "BlockType.h"
-#include "ChunkArena.h"
 #include "ChunkWorkerPool.h"
 #include "../Camera.h"
-#include "../Shader.h"
 #include "../render/ShadowConfig.h"
 #include "light/LightSource.h"
 #include "light/LightCache.h"
@@ -22,36 +20,10 @@
 using ChunkKey = int64_t;
 using SectionKey = uint64_t; // (chunkX, chunkZ, sectionY) packed
 
-// 与 OpenGL 4.3 的 DrawElementsIndirectCommand 二进制布局一致
-struct DrawElementsIndirectCommand {
-    GLuint count;
-    GLuint instanceCount;
-    GLuint firstIndex;
-    GLint  baseVertex;
-    GLuint baseInstance;
-};
-
 class Chunk;
 class TerrainGenerator;
 class Section;
 class ChunkSaveManager;
-
-#if IMC_SHADOW_VSM
-// VSM caster：与相机视锥无关，只列 GPU 网格有效的 section。
-// instanced 路径用 {count, baseInstance}；baked 路径用 section 指针。
-struct ShadowCasterSection {
-    glm::vec3 origin { 0.0f };
-    uint32_t count = 0;
-    uint32_t baseInstance = 0;
-    Section* section = nullptr;
-};
-
-// 几何变更的 section AABB（世界空间），供 VSM 只脏化受影响的页。
-struct ShadowGeometryChange {
-    glm::vec3 min { 0.0f };
-    glm::vec3 max { 0.0f };
-};
-#endif
 
 // BLOCK_READY 状态：方块数据就绪，等待邻居完成以投递 Task 2
 struct BlockReadyEntry {
@@ -75,30 +47,14 @@ public:
     void initialize(int renderRadius, const glm::vec3& cameraPos);
     void update(std::shared_ptr<Camera> camera);
 
-    // GPU 视锥剔除开关：true = compute shader 剔除，false = CPU 剔除（原始路径）
-    static constexpr bool kUseGpuFrustumCulling = true;
-
-    const std::vector<DrawElementsIndirectCommand>& getDrawCommands() const {
-        return m_drawCommands;
-    }
-    GLuint getArenaVBO() const { return m_arena.getVBO(); }
-    GLuint getIndirectBuffer() const { return m_indirectBuffer; }
-    GLuint getSectionBaseSSBO() const { return m_sectionBaseSSBO; }
-    int getVisibleInstanceCount() const { return m_visibleInstanceCount; }
-#if IMC_SHADOW_VSM
-    // 列出所有 loaded chunk 中 GPU 网格有效的 section（与相机视锥无关）。
-    void collectShadowCasterSections(std::vector<ShadowCasterSection>& out) const;
-    // VSM 每帧消费：自上次以来发生几何变化的 section AABB + 是否要求整层失效。
-    // const：只交换内部队列（mutable），不改变世界状态。
-    void consumeShadowGeometryChanges(std::vector<ShadowGeometryChange>& out,
-                                      bool& fullInvalidate) const;
-#endif
-
-#ifdef IMC_BAKED_SECTION_MESH
-    // 烘焙路径的可见 section 列表（CPU 剔除后）。RenderSystem 按此逐 section
-    // 发 glDrawElements —— 每帧 draw call 数 = 可见 section 数。
-    const std::vector<Section*>& getVisibleSections() const { return m_visibleSections; }
-#endif
+    // ── 渲染层只读视图（ChunkRenderer 每帧通过它们拉取 CPU 侧数据）──
+    const std::unordered_map<ChunkKey, std::unique_ptr<Chunk>>& getLoadedChunks() const { return m_loadedChunks; }
+    std::shared_ptr<Camera> getCamera() const { return m_camera; }
+    const glm::ivec2& getCurrentCenterChunk() const { return m_currentCenterChunk; }
+    const glm::vec3& getLastVisCameraPos() const { return m_lastVisCameraPos; }
+    uint32_t getActiveSetVersion() const { return m_activeSetVersion; }
+    const std::vector<SectionKey>& getReleasedSectionKeys() const { return m_releasedSectionKeys; }
+    void clearReleasedSectionKeys() { m_releasedSectionKeys.clear(); }
 
     Chunk* getChunk(const glm::ivec2& chunkPos);
     Chunk* getChunk(const int x, const int z);
@@ -154,17 +110,20 @@ public:
     void notifyLightChange(const glm::ivec3& worldPos,
                            BlockType oldType, BlockType newType);
 
-    // 每帧调用：处理待定的光照变化并上传到 GPU
+    // 每帧调用：处理待定的增量光照变化（CPU 传播；GPU 上传由 ChunkRenderer 负责）
     void updateLighting();
 
-    // 绑定光照 SSBO（延迟光照 pass 前由 RenderSystem 调用）
-    void bindLightSSBOs() const;
+    // 渲染层访问光照缓存与脏标记
+    const std::unordered_map<uint64_t, SectionLightCache>& getLightCaches() const { return m_lightCaches; }
+    const std::unordered_set<uint64_t>& getDirtyLightSections() const { return m_dirtyLightSections; }
+    void clearDirtyLightSections() { m_dirtyLightSections.clear(); }
+    bool isLightSectionMapDirty() const { return m_lightSectionMapDirty; }
+    void clearLightSectionMapDirty() { m_lightSectionMapDirty = false; }
 
-    // 查询光照 SSBO 的相机范围（shader uniform 用）
-    glm::ivec3 getCachedLightSecMin() const { return m_lightSecMin; }
-    glm::ivec3 getCachedLightSecRange() const {
-        return m_lightSecMax - m_lightSecMin + 1;
-    }
+#ifdef IMC_BAKED_SECTION_MESH
+    // 烘焙路径：用当前方块数据 + 邻居边界整 section 重建烘焙顶点流（纯 CPU）。
+    void rebuildBakedForSection(int chunkX, int chunkZ, int sectionY, Section& section);
+#endif
 
     //// 区块加载后扫描注册其内部发光方块并触发重传播
     //void registerChunkLightSources(class Chunk* chunk);
@@ -272,51 +231,9 @@ private:
     std::deque<std::unique_ptr<BlockDataResult>> m_pendingBlockData;
     std::deque<std::unique_ptr<ChunkBuildResult>> m_pendingMeshResults;
 
-    // 渲染数据缓冲区管理
-    ChunkArena m_arena;
-    std::unordered_map<SectionKey, ChunkArena::Slot> m_sectionSlots;
-
-    // 渲染指令
-    std::vector<DrawElementsIndirectCommand> m_drawCommands;
-    GLuint m_indirectBuffer = 0;
-    GLsizeiptr m_indirectBufferCapacityBytes = 0;
-    int m_visibleInstanceCount = 0;
-
-#ifdef IMC_BAKED_SECTION_MESH
-    // ── 烘焙路径状态 ────────────────────────────────────────────────
-    // 可见 section 列表：CPU 剔除产出，RenderSystem 逐 section 发 glDrawElements。
-    std::vector<Section*> m_visibleSections;
-    GLuint m_bakedUploadVAO = 0;   // 上传 EBO 时用的临时 VAO（core profile 下 VAO 0 不能绑 EBO）
-#endif
-
-    // ── GPU 视锥剔除 ────────────────────────────────────────────────
-    // 全量模板（所有非空 section，不含剔除）仅在 section 集合变动时重建 + 上传；
-    // 每帧由 compute shader 改写 indirect buffer 的 instanceCount 做视锥/距离/纵向剔除。
-    // 相机移动不再触发 CPU 侧 draw command 重建，大幅减轻相机移动时的 CPU 开销。
-    Shader m_frustumCullShader{ { GL_COMPUTE_SHADER, "shader/frustum_cull.comp" } };
-    GLuint m_cullParamsUBO = 0;             // frustum 平面 + 相机参数 UBO
-
-    // GPU 剔除参数布局（std140，与 frustum_cull.comp 的 CullParams 一致）
-    struct GpuCullParams {
-        glm::vec4 frustumPlanes[6];          // offset 0:   6×16 = 96 bytes
-        glm::vec4 cameraPosDist;             // offset 96:  xyz=相机位置, w=最大距离
-        glm::ivec4 cullSettings;             // offset 112: x=maxDownSections, y=camSectionY, z=numCommands
-    };
-
-    uint32_t m_lastBuiltVisGeneration = 0;  // 上次 GPU 剔除时的 visGeneration（0=从未建）
-    bool m_drawListDirty = true;            // section 集合发生变化，需重建全量模板
-#if IMC_SHADOW_VSM
-    void addShadowGeometryChange(int chunkX, int sectionY, int chunkZ);
-    mutable std::vector<ShadowGeometryChange> m_shadowGeometryChanges;
-    mutable bool m_shadowFullInvalidate = false;
-#endif
-    // 标记 draw list 需重建（section 上传/chunk 加载/驱逐/卸载时调用）。
-    void markDrawListDirty() { m_drawListDirty = true; }
-
-    // Section base SSBO
-    std::vector<glm::vec4> m_sectionBases;
-    GLuint m_sectionBaseSSBO = 0;
-    GLsizeiptr m_sectionBaseCapacityBytes = 0;
+    // 渲染层同步用的变更版本/释放事件（GPU 资源本身归 src/render/chunk/ChunkRenderer）
+    uint32_t m_activeSetVersion = 0;
+    std::vector<SectionKey> m_releasedSectionKeys;
 
     int m_renderRadius;
     glm::ivec2 m_currentCenterChunk;  // 渲染中心（本机相机所在 chunk）
@@ -345,7 +262,6 @@ private:
     static constexpr double INFLIGHT_TIMEOUT_SEC = 5.0;
 
     // 从 RuntimeConfig 读
-    int m_maxUploadsPerFrame = 8;
     int m_maxInflightRequests = 64;
     int m_autoSaveIntervalSec = 60;
     int m_retainMargin = 6;  // 温存/落盘半径余量（render + 此值），见 RETAIN 注释
@@ -400,28 +316,12 @@ private:
     // 光照缓存：sectionKey → SectionLightCache
     std::unordered_map<uint64_t, SectionLightCache> m_lightCaches;
 
-    // GPU SSBO
-    GLuint m_lightSSBO = 0;
-    GLuint m_sectionMapSSBO = 0;
-    GLsizeiptr m_lightSSBOSize = 0;
-    GLsizeiptr m_sectionMapSSBOSize = 0;
-    glm::ivec3 m_lightSecMin{0};
-    glm::ivec3 m_lightSecMax{0};
     bool m_lightSectionMapDirty = true;
 
     // 脏光照 section 集合：替代 SectionLightCache::dirty 字段，避免每帧全量扫描 m_lightCaches。
     // 任何路径修改了光照缓存后，将对应 sectionKey 插入此集合。
     // uploadLightSSBOs 消费后清空。
     std::unordered_set<uint64_t> m_dirtyLightSections;
-
-    // ── 光照缓存内部方法 ──
-    const SectionLightCache* getLightCache(uint64_t sectionKey) const;
-    void uploadLightSSBOs(const glm::ivec3& camSecMin, const glm::ivec3& camSecMax);
-
-    // 槽位分配器：sectionKey → SSBO slot index
-    std::unordered_map<uint64_t, int> m_lightSlotMap;
-    int m_lightNextSlot = 0;        // 下一个全新槽位索引（仅在 free list 空时增长）
-    std::vector<int> m_lightFreeSlots; // 被卸载 section 回收的空闲槽位（后进先出）
 
     // ── Task 3 光照 BFS 管理 ─────────────────────────────────────
     // 已投递 Task 3 的 chunk（避免重复投递）
@@ -468,20 +368,6 @@ private:
     // 将 Task 2 结果装入 Chunk 并放入 m_loadedChunks
     void loadMeshResult(ChunkBuildResult& result);
 
-    void rebuildDrawCommands();
-    void rebuildFullDrawList();     // 重建全量模板（无剔除，所有非空 section）
-    void dispatchGpuCull();         // dispatch compute shader 改写 instanceCount
-    void uploadSection(int chunkX, int chunkZ, int sectionY, Section& section, int& uploadBudget);
-#ifdef IMC_BAKED_SECTION_MESH
-    // 用当前方块数据 + 邻居边界整 section 重建烘焙顶点流（主线程改方块后的懒重建）。
-    void rebuildBakedForSection(int chunkX, int chunkZ, int sectionY, Section& section);
-    // 把 section 的烘焙网格（CPU 顶点/索引流）上传到它自己的 VBO/EBO。纯 GL 操作。
-    void uploadBakedMesh(Section& section);
-#endif
-    void releaseSectionSlot(SectionKey key);
-    void syncIndirectBuffer();
-    void syncSectionBaseSSBO();
-
     bool isWithinActiveRadius(const glm::ivec2& chunkPos,
         const glm::ivec2& centerChunk) const;
 
@@ -491,7 +377,6 @@ private:
     bool isWithinEvictRadius(const glm::ivec2& chunkPos,
         const glm::ivec2& centerChunk) const;
 
-    void evictFarChunkSlots();
     void unloadDistantChunks();
     void saveChunkToDisk(Chunk* chunk);
     void doAutoSave();

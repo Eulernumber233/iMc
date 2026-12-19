@@ -377,5 +377,8 @@ tools/harness/__pycache__/
 # 测试台源码目录：上面的 [Dd]ebug/ 会误伤 src/debug/，这里显式取消忽略
 !src/debug/
 !src/debug/**
+# src/render/debug/（测试灯光等渲染侧调试代码）同样需要取消忽略
+!src/render/debug/
+!src/render/debug/**
 # 回归基线截图体积较大，默认不入库（需要时 git add -f）
 tools/harness/baselines/*/

@@ -18,6 +18,11 @@
 //    };
 //}
 // 定义BlockFaceType的静态成员变量
+namespace { BlockFaceType::TextureLayerLookupFn g_textureLayerLookup = nullptr; }
+void BlockFaceType::setTextureLayerLookup(TextureLayerLookupFn fn) { g_textureLayerLookup = fn; }
+int BlockFaceType::lookupTextureLayer(const char* name) {
+    return g_textureLayerLookup ? g_textureLayerLookup(name) : -1;
+}
 std::unordered_map<BlockFaceType, int> BlockFaceType::type_to_texture;
 int BlockFaceType::side_layer_by_type[BlockFaceType::kLayerLookupSize] = { 0 };
 int BlockFaceType::end_layer_by_type [BlockFaceType::kLayerLookupSize] = { 0 };
@@ -29,46 +34,45 @@ int BlockFaceType::getTextureLayer(BlockFaceType key) {
 
 void BlockFaceType::init_type_map()
 {
-    auto texMgr = TextureMgr::GetInstance();
     // stone
-    type_to_texture[{ BLOCK_STONE, RIGHT }] = texMgr->GetTextureLayerIndex("stone");
-    type_to_texture[{ BLOCK_STONE, LEFT }] = texMgr->GetTextureLayerIndex("stone");
-    type_to_texture[{ BLOCK_STONE, UP }] = texMgr->GetTextureLayerIndex("stone");
-    type_to_texture[{ BLOCK_STONE, DOWN }] = texMgr->GetTextureLayerIndex("stone");
-    type_to_texture[{ BLOCK_STONE, FRONT }] = texMgr->GetTextureLayerIndex("stone");
-    type_to_texture[{ BLOCK_STONE, BACK }] = texMgr->GetTextureLayerIndex("stone");
+    type_to_texture[{ BLOCK_STONE, RIGHT }] = lookupTextureLayer("stone");
+    type_to_texture[{ BLOCK_STONE, LEFT }] = lookupTextureLayer("stone");
+    type_to_texture[{ BLOCK_STONE, UP }] = lookupTextureLayer("stone");
+    type_to_texture[{ BLOCK_STONE, DOWN }] = lookupTextureLayer("stone");
+    type_to_texture[{ BLOCK_STONE, FRONT }] = lookupTextureLayer("stone");
+    type_to_texture[{ BLOCK_STONE, BACK }] = lookupTextureLayer("stone");
 
     // grass
-    type_to_texture[{ BLOCK_GRASS, RIGHT }] = texMgr->GetTextureLayerIndex("grass_block_side");
-    type_to_texture[{ BLOCK_GRASS, LEFT }] = texMgr->GetTextureLayerIndex("grass_block_side");
-    type_to_texture[{ BLOCK_GRASS, UP }] = texMgr->GetTextureLayerIndex("grass_block_top");
-    type_to_texture[{ BLOCK_GRASS, DOWN }] = texMgr->GetTextureLayerIndex("dirt");
-    type_to_texture[{ BLOCK_GRASS, FRONT }] = texMgr->GetTextureLayerIndex("grass_block_side");
-    type_to_texture[{ BLOCK_GRASS, BACK }] = texMgr->GetTextureLayerIndex("grass_block_side");
+    type_to_texture[{ BLOCK_GRASS, RIGHT }] = lookupTextureLayer("grass_block_side");
+    type_to_texture[{ BLOCK_GRASS, LEFT }] = lookupTextureLayer("grass_block_side");
+    type_to_texture[{ BLOCK_GRASS, UP }] = lookupTextureLayer("grass_block_top");
+    type_to_texture[{ BLOCK_GRASS, DOWN }] = lookupTextureLayer("dirt");
+    type_to_texture[{ BLOCK_GRASS, FRONT }] = lookupTextureLayer("grass_block_side");
+    type_to_texture[{ BLOCK_GRASS, BACK }] = lookupTextureLayer("grass_block_side");
 
     // DIRT
-    type_to_texture[{ BLOCK_DIRT, RIGHT }] = texMgr->GetTextureLayerIndex("dirt");
-    type_to_texture[{ BLOCK_DIRT, LEFT }] = texMgr->GetTextureLayerIndex("dirt");
-    type_to_texture[{ BLOCK_DIRT, UP }] = texMgr->GetTextureLayerIndex("dirt");
-    type_to_texture[{ BLOCK_DIRT, DOWN }] = texMgr->GetTextureLayerIndex("dirt");
-    type_to_texture[{ BLOCK_DIRT, FRONT }] = texMgr->GetTextureLayerIndex("dirt");
-    type_to_texture[{ BLOCK_DIRT, BACK }] = texMgr->GetTextureLayerIndex("dirt");
+    type_to_texture[{ BLOCK_DIRT, RIGHT }] = lookupTextureLayer("dirt");
+    type_to_texture[{ BLOCK_DIRT, LEFT }] = lookupTextureLayer("dirt");
+    type_to_texture[{ BLOCK_DIRT, UP }] = lookupTextureLayer("dirt");
+    type_to_texture[{ BLOCK_DIRT, DOWN }] = lookupTextureLayer("dirt");
+    type_to_texture[{ BLOCK_DIRT, FRONT }] = lookupTextureLayer("dirt");
+    type_to_texture[{ BLOCK_DIRT, BACK }] = lookupTextureLayer("dirt");
 
     // BLOCK_WOOD
-    type_to_texture[{ BLOCK_WOOD, RIGHT }] = texMgr->GetTextureLayerIndex("oak_log");
-    type_to_texture[{ BLOCK_WOOD, LEFT }] = texMgr->GetTextureLayerIndex("oak_log");
-    type_to_texture[{ BLOCK_WOOD, UP }] = texMgr->GetTextureLayerIndex("oak_log_top");
-    type_to_texture[{ BLOCK_WOOD, DOWN }] = texMgr->GetTextureLayerIndex("oak_log_top");
-    type_to_texture[{ BLOCK_WOOD, FRONT }] = texMgr->GetTextureLayerIndex("oak_log");
-    type_to_texture[{ BLOCK_WOOD, BACK }] = texMgr->GetTextureLayerIndex("oak_log");
+    type_to_texture[{ BLOCK_WOOD, RIGHT }] = lookupTextureLayer("oak_log");
+    type_to_texture[{ BLOCK_WOOD, LEFT }] = lookupTextureLayer("oak_log");
+    type_to_texture[{ BLOCK_WOOD, UP }] = lookupTextureLayer("oak_log_top");
+    type_to_texture[{ BLOCK_WOOD, DOWN }] = lookupTextureLayer("oak_log_top");
+    type_to_texture[{ BLOCK_WOOD, FRONT }] = lookupTextureLayer("oak_log");
+    type_to_texture[{ BLOCK_WOOD, BACK }] = lookupTextureLayer("oak_log");
 
     // glowstone（萤石：六面同纹理，自发光方块）
-    type_to_texture[{ BLOCK_GLOWSTONE, RIGHT }] = texMgr->GetTextureLayerIndex("glowstone");
-    type_to_texture[{ BLOCK_GLOWSTONE, LEFT }] = texMgr->GetTextureLayerIndex("glowstone");
-    type_to_texture[{ BLOCK_GLOWSTONE, UP }] = texMgr->GetTextureLayerIndex("glowstone");
-    type_to_texture[{ BLOCK_GLOWSTONE, DOWN }] = texMgr->GetTextureLayerIndex("glowstone");
-    type_to_texture[{ BLOCK_GLOWSTONE, FRONT }] = texMgr->GetTextureLayerIndex("glowstone");
-    type_to_texture[{ BLOCK_GLOWSTONE, BACK }] = texMgr->GetTextureLayerIndex("glowstone");
+    type_to_texture[{ BLOCK_GLOWSTONE, RIGHT }] = lookupTextureLayer("glowstone");
+    type_to_texture[{ BLOCK_GLOWSTONE, LEFT }] = lookupTextureLayer("glowstone");
+    type_to_texture[{ BLOCK_GLOWSTONE, UP }] = lookupTextureLayer("glowstone");
+    type_to_texture[{ BLOCK_GLOWSTONE, DOWN }] = lookupTextureLayer("glowstone");
+    type_to_texture[{ BLOCK_GLOWSTONE, FRONT }] = lookupTextureLayer("glowstone");
+    type_to_texture[{ BLOCK_GLOWSTONE, BACK }] = lookupTextureLayer("glowstone");
 
     // 带轴方块的"侧面层 / 端面层"查表。
     //   side_layer_by_type[t] >= 0  → 该方块走"带轴渲染路径"：CPU 端往 InstanceData 写 sideLayer，
@@ -79,7 +83,7 @@ void BlockFaceType::init_type_map()
         side_layer_by_type[i] = -1;
         end_layer_by_type[i]  = -1;
     }
-    side_layer_by_type[BLOCK_WOOD] = texMgr->GetTextureLayerIndex("oak_log");
-    end_layer_by_type [BLOCK_WOOD] = texMgr->GetTextureLayerIndex("oak_log_top");
+    side_layer_by_type[BLOCK_WOOD] = lookupTextureLayer("oak_log");
+    end_layer_by_type [BLOCK_WOOD] = lookupTextureLayer("oak_log_top");
 }
 

@@ -1,8 +1,10 @@
 ﻿#pragma once
 
 #include <json/json.h>
-#include "core.h"
-#include "Data.h"
+#include "GLCommon.h"
+#include "stb/stb_image.h"
+#include "../../core.h"
+#include "../../Data.h"
 #include <unordered_map>
 #include <string>
 #include <iostream>

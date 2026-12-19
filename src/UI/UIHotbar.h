@@ -21,14 +21,13 @@ public:
 
     // 完整设置一格：图标名（空 = 清空）、数量（>1 显示角标）、
     // 耐久比例（[0,1] 显示耐久条，<0 隐藏）。
-    // iconTexOverride != 0 时优先用该 GL 纹理（方块物品的等距立方体图标）。
+    // iconTexOverride 有效时优先用该纹理句柄（方块物品的等距立方体图标）。
     void setSlot(int slot, const std::string& textureName, int count, float durabilityRatio,
-                 GLuint iconTexOverride = 0);
+                 TextureHandle iconTexOverride = {});
 
     void scroll(float yoffset);
 
     void update(float deltaTime) override;
-    void render(const glm::mat4& projection, Shader& shader) override;
 
     // 按屏幕高度自动选择整数 GUI 缩放（像素完美），
     // 并更新自身尺寸、子组件位置

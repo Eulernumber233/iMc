@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "../core.h"
+#include "../Handles.h"
 #include "../chunk/BlockType.h"
 #include <string>
 #include <glm/glm.hpp>
@@ -81,8 +82,8 @@ struct ItemDefinition {
     bool loadInDebug        = false;   // 调试模式下是否加载该物品图标
 
     // ── 运行时填充（不来自 JSON）──
-    GLuint iconTexture      = 0;        // 图标 GL 纹理 id（未加载 = 0）
-    GLuint guiIconTexture   = 0;        // 方块物品的等距立方体 UI 图标（RenderSystem 离屏渲染生成，非方块 = 0）
+    TextureHandle iconTexture;          // 图标纹理句柄（由渲染层解析/加载，未加载 = 无效）
+    TextureHandle guiIconTexture;       // 方块物品的等距立方体 UI 图标（渲染层离屏生成，非方块 = 无效）
     Item*  behaviorObj      = nullptr;  // 无状态行为对象（ItemRegistry 拥有）
 
     // 是否为「可渲染成立方体」的方块物品

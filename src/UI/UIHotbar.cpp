@@ -119,7 +119,7 @@ void UIHotbar::clearSlotItem(int slot) {
 }
 
 void UIHotbar::setSlot(int slot, const std::string& textureName, int count, float durabilityRatio,
-                       GLuint iconTexOverride) {
+                       TextureHandle iconTexOverride) {
     if (slot < 0 || slot >= (int)m_slots.size()) return;
     m_slots[slot]->setContent(textureName, count, durabilityRatio, iconTexOverride);
 }
@@ -137,7 +137,6 @@ void UIHotbar::scroll(float yoffset) {
 }
 
 void UIHotbar::update(float deltaTime) { UIContainer::update(deltaTime); }
-void UIHotbar::render(const glm::mat4& projection, Shader& shader) { UIContainer::render(projection, shader); }
 
 void UIHotbar::setGuiScale(int scale) {
     m_guiScale = std::max(1, scale);

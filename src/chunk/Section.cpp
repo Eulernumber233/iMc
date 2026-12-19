@@ -1,6 +1,9 @@
 ﻿#include "Section.h"
 #include <algorithm>
 #include <cstring>
+#ifdef IMC_BAKED_SECTION_MESH
+#include "../render/gl/BakedGpuMesh.h"
+#endif
 
 // ── 烘焙网格辅助 ──────────────────────────────────────────────────────
 //
@@ -141,7 +144,16 @@ Section::Section()
     : m_box(std::make_shared<BlockBox>())
 {
     // BlockBox 构造函数已把数据整段写 0（type=BLOCK_AIR, orient=ORIENT_PX）。
+#ifdef IMC_BAKED_SECTION_MESH
+    m_bakedGpu = std::make_shared<BakedGpuMesh>();
+#endif
 }
+
+#ifdef IMC_BAKED_SECTION_MESH
+BakedGpuMesh& Section::bakedGpu() { return *m_bakedGpu; }
+const BakedGpuMesh& Section::bakedGpu() const { return *m_bakedGpu; }
+void Section::releaseBakedGpu() { if (m_bakedGpu) m_bakedGpu->release(); }
+#endif
 
 void Section::setCoords(int chunkX, int chunkZ, int sectionY) {
     m_chunkX = chunkX;
@@ -480,7 +492,7 @@ void Section::notifyGpuSlotReleased() {
     m_dirty = true;
     m_dirtyIndices.clear();
     m_fullRebuildPending = true;
-    m_gpuSlot = ChunkArena::Slot{};  // 清除缓存，下次上传走全量
+    m_gpuSlot = SectionGpuSlot{};  // 清除缓存，下次上传走全量
 }
 
 void Section::adoptFrom(Section&& other) {

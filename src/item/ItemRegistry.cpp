@@ -1,7 +1,6 @@
 ﻿#include "ItemRegistry.h"
 #include "ItemFactory.h"
 #include "Item.h"
-#include "../TextureMgr.h"
 #include "../RuntimeConfig.h"
 #include <json/json.h>
 #include <fstream>
@@ -94,7 +93,6 @@ void ItemRegistry::load(const std::string& jsonPath) {
     }
 
     const bool debug = RuntimeConfig::get().debugMode;
-    auto tm = TextureMgr::GetInstance();
 
     for (const auto& e : arr) {
         ItemDefinition def;
@@ -118,22 +116,12 @@ void ItemRegistry::load(const std::string& jsonPath) {
         // 绑定无状态行为对象（廉价，全部绑定）
         def.behaviorObj = ItemFactory::getBehavior(def.behavior);
 
-        // 按 debug 过滤加载图标 GL 纹理。
-        // TextureMgr basePath = "assets/textures/"，图标在工作目录相对路径 def.iconPath，
-        // 用 "../../" 从 basePath 逃回工作目录再拼接。
-        if ((!debug || def.loadInDebug) && !def.iconPath.empty()) {
-            def.iconTexture = tm->LoadTexture2DManual(def.iconName, "../../" + def.iconPath, false);
-            if (def.iconTexture != 0) ++m_loadedIcons;
-        }
-
         m_defs.emplace(def.id, std::move(def));
     }
 
-    std::cout << "[ItemRegistry] loaded " << m_defs.size() << " item defs, "
-              << m_loadedIcons << " icons ("
+    std::cout << "[ItemRegistry] loaded " << m_defs.size() << " item defs ("
               << (debug ? "debug" : "full") << " mode)" << std::endl;
     std::cerr << "[DIAG] ItemRegistry::load done defs=" << m_defs.size()
-              << " icons=" << m_loadedIcons
               << " stone=" << (get("stone") ? "OK" : "NULL")
               << " dirt=" << (get("dirt") ? "OK" : "NULL") << std::endl;
 }

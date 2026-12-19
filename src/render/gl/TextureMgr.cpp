@@ -1,5 +1,5 @@
 ﻿#include "TextureMgr.h"
-#include "RuntimeConfig.h"
+#include "../../RuntimeConfig.h"
 
 std::shared_ptr<TextureMgr> TextureMgr::m_instance = nullptr;
 

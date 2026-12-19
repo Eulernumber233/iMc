@@ -2,25 +2,29 @@
 #include "ShadowConfig.h"          // 宏必须在任何 #if 之前可见
 #include "../debug/TestHarnessConfig.h"
 #include "../core.h"
+#include "../Data.h"
 #if IMC_SHADOW_VSM
 #if IMC_TEST_HARNESS
-#include "../debug/TestLights.h"
+#include "debug/TestLights.h"
 #endif
 #include "VirtualShadowMap.h"
 #endif
 #include "../chunk/ChunkManager.h"
+#include "chunk/ChunkRenderer.h"
 #include "../chunk/BlockType.h"
 #include <unordered_map>
 #include <vector>
 #include <memory>
 #include <string>
 #include <glm/glm.hpp>
-#include "../Shader.h"
+#include "gl/Shader.h"
 #include "BlockOutlineRenderer.h"
 #include "../collision/Ray.h"
 #include "../UI/UIManager.h"
-#include "../model/Model.h"
+#include "ui/UIRenderer.h"
+#include "model/Model.h"
 #include "../model/PlayerModel.h"
+#include "model/PlayerModelRenderer.h"
 #include "particle/ParticleManager.h"
 
 class Player;
@@ -118,7 +122,7 @@ public:
     ~RenderSystem();
 
     bool initialize();
-    void render(const ChunkManager& chunkManager,
+    void render(ChunkManager& chunkManager,
         const glm::mat4& view,
         const glm::mat4& projection,
         std::shared_ptr<Camera> camera,
@@ -171,6 +175,7 @@ public:
     // UI
     void initUI();
     UIManager& getUIManager() { return m_uiManager; }
+    void onFramebufferResize(int width, int height);
     void setScreenSize(int width, int height);
 
     // ---- 世界时间控制（o/p/l + 8/9/0 按键）----
@@ -383,6 +388,8 @@ private:
     ParticleManager m_particleManager;
     BlockOutlineRenderer m_outlineRenderer;
     UIManager m_uiManager;
+    UIRenderer m_uiRenderer;
+    ChunkRenderer m_chunkRenderer;
 
     // 选中方块
     glm::ivec3 m_selectedBlockPos;
@@ -433,8 +440,7 @@ private:
     static glm::vec2 haltonJitterNDC(unsigned frameIndex, int w, int h);
 
     void RenderQuad();
-    void geometryPass(const ChunkManager& chunkManager,
-        const glm::mat4& view,
+    void geometryPass(const glm::mat4& view,
         const glm::mat4& projection);
     void hbaoPass(const glm::mat4& view, const glm::mat4& projection);
     void hbaoBlurPass(bool useAccum);
@@ -444,7 +450,7 @@ private:
     // m_cascadeLightMatrix[] / m_cascadeSplitView[]（不再走出参）。
     // camView/camProj 用未抖动的相机矩阵，按视距切子视锥。
     // player / netManager 用于把人物模型也渲染到阴影贴图（caster）。
-    void sunShineShadowMap(const ChunkManager& chunkManager, const std::shared_ptr<Camera>camera,
+    void sunShineShadowMap(const std::shared_ptr<Camera>camera,
         const glm::mat4& camView, const glm::mat4& camProj,
         Player* player, NetManager* netManager);
     // 单帧 PCSS 可见度 → m_shadowVisCurr（按视距选级联，采 m_csmDepth）
@@ -453,7 +459,7 @@ private:
     void shadowAccumulatePass(const glm::mat4& invViewProj, const glm::mat4& prevViewProj);
     void lightingPass(const std::shared_ptr<Camera>camera,
         const glm::mat4& view, const glm::mat4& projection,
-        const class ChunkManager& chunkManager, bool useShadowAccum);
+        bool useShadowAccum);
     void renderOutlines(const glm::mat4& view, const glm::mat4& projection);
     void renderUI();
     // 掉落物：用挤出模型 / 方块立方体 + item 着色器在世界空间绘制
@@ -469,7 +475,7 @@ private:
     // 一帧内动态 caster（玩家模型）的绘制条目。与传给 VSM 的世界 AABB 数组同序，
     // 页渲染回调按索引只绘制与本页光空间足迹相交的条目。
     struct ShadowCasterDrawItem {
-        PlayerModel* model = nullptr;      // 本机模型，或共享的 m_remotePlayerModel
+        PlayerModelRenderer* model = nullptr; // 本机渲染器，或共享的 m_remotePlayerRenderer
         const PlayerPose* pose = nullptr;  // 指向 Player / NetPlayer 的动画姿态（帧内有效）
         glm::vec3 footPos { 0.0f };        // 模型脚底中心世界坐标
     };
@@ -511,6 +517,7 @@ private:
 
     // 远程玩家模型（共享几何体，逐玩家设置变换矩阵）
     PlayerModel m_remotePlayerModel;
+    PlayerModelRenderer m_remotePlayerRenderer;
 
     // 皮肤纹理缓存（skinName → GLuint texture）
     std::unordered_map<std::string, GLuint> m_skinTextures;

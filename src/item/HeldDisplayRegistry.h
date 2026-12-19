@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "ItemDefinition.h"
-#include "BlockItemModel.h"        // hasValidTextures（有效模型类型判定，与渲染一致）
-#include "../model/PlayerModel.h"   // FirstPersonHandConfig
+#include "../chunk/BlockType.h"
+#include "../model/PlayerHandConfig.h"   // FirstPersonHandConfig
 #include "../debug/HotReload.h"
 #include <json/json.h>
 #include <fstream>
@@ -9,6 +9,14 @@
 #include <string>
 #include <unordered_map>
 #include <iostream>
+
+// 与渲染侧 BlockItemModel::hasValidTextures 等价的纯 CPU 判定（不依赖 render 模块）。
+inline bool blockHasAnyCubeTexture(BlockType type) {
+    const BlockFace faces[6] = { RIGHT, LEFT, FRONT, BACK, UP, DOWN };
+    for (BlockFace f : faces)
+        if (BlockFaceType::getTextureLayer({ type, f }) >= 0) return true;
+    return false;
+}
 
 // ── 手持物摆放 / 手臂参数注册表（单例，独立 JSON，热调不重编）──────────
 // 数据源 assets/held_display.json，与 item_registry.json 完全分离——后者由
@@ -93,7 +101,7 @@ private:
     // model_type 一律填 extruded_2d（立方体由 isBlockItem 运行时决定），故 TRS 档案
     // 选择绝不能只看 def.modelType，否则方块会渲染成立方体却套用 flat 摆放而错位。
     ItemModelType effectiveModelType(const ItemDefinition& def) const {
-        if (def.isBlockItem() && BlockItemModel::hasValidTextures(def.blockType))
+        if (def.isBlockItem() && blockHasAnyCubeTexture(def.blockType))
             return ItemModelType::BLOCK_CUBE;
         return def.modelType;
     }

@@ -6,18 +6,17 @@
 #include <memory>
 
 // ── 物品注册表（单例）────────────────────────────────────────────
-// 加载 assets/item_registry.json 里的全部物品数据资产。调试模式下
-// （RuntimeConfig::debugMode）只加载标记 load_in_debug 的物品图标 GL 纹理，
-// 避免启动时加载全量 600+ 张图。
-//
-// 用法：ItemRegistry::instance().load() 需在有效 GL 上下文下调用一次
-// （图标要创建 GL 纹理）；之后 get(id) 取定义。返回的指针在注册表生命周期内稳定。
+// 加载 assets/item_registry.json 里的全部物品数据资产（纯 JSON 解析，不涉及 GL）。
+// 图标纹理由渲染层（src/render/gl/GLContext.cpp 的 initPersistentResources）在纹理
+// 加载后按 RuntimeConfig::debugMode 过滤加载，并回填 ItemDefinition::iconTexture 句柄。
+// 返回的指针在注册表生命周期内稳定。
 class ItemRegistry {
 public:
     static ItemRegistry& instance();
 
-    // 解析 JSON 并加载（按 debug 过滤）图标。需在 GL 上下文就绪后调用。
+    // 解析 JSON 并注册全部物品定义（不创建任何 GL 资源）。
     void load(const std::string& jsonPath = "assets/item_registry.json");
+    void setLoadedIconCount(size_t n) { m_loadedIcons = n; }
 
     // 按 id 取定义；不存在返回 nullptr。
     const ItemDefinition* get(const std::string& id) const;

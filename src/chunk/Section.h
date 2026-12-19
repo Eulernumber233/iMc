@@ -3,7 +3,7 @@
 #include "BlockType.h"
 #include "BlockModel.h"
 #include "BlockBox.h"
-#include "ChunkArena.h"
+#include "SectionGpuSlot.h"
 #include "ChunkDimensions.h"
 #include "light/LightCache.h"  // SectionLightData
 #include <array>
@@ -39,39 +39,7 @@ struct BakedVertex {
 };
 static_assert(sizeof(BakedVertex) == 36, "BakedVertex 布局需与 shader 属性 stride 一致");
 
-// section 烘焙网格的 GPU 句柄。move-only + RAII：
-//  - worker 线程构造的临时 Section 句柄恒为 0，析构时不会调 GL；
-//  - move 后源句柄清零，避免两个 Section 删同一个 buffer。
-struct BakedGpuMesh {
-    GLuint   vbo = 0;
-    GLuint   ebo = 0;
-    uint32_t indexCount = 0;
-
-    BakedGpuMesh() = default;
-    BakedGpuMesh(const BakedGpuMesh&) = delete;
-    BakedGpuMesh& operator=(const BakedGpuMesh&) = delete;
-    BakedGpuMesh(BakedGpuMesh&& o) noexcept { swapWith(o); }
-    BakedGpuMesh& operator=(BakedGpuMesh&& o) noexcept {
-        if (this != &o) { release(); swapWith(o); }
-        return *this;
-    }
-    ~BakedGpuMesh() { release(); }
-
-    bool valid() const { return vbo != 0 && ebo != 0 && indexCount > 0; }
-
-    void release() {
-        if (vbo) { glDeleteBuffers(1, &vbo); vbo = 0; }
-        if (ebo) { glDeleteBuffers(1, &ebo); ebo = 0; }
-        indexCount = 0;
-    }
-
-private:
-    void swapWith(BakedGpuMesh& o) noexcept {
-        std::swap(vbo, o.vbo);
-        std::swap(ebo, o.ebo);
-        std::swap(indexCount, o.indexCount);
-    }
-};
+struct BakedGpuMesh; // GPU 句柄定义在 src/render/gl/BakedGpuMesh.h
 #endif // IMC_BAKED_SECTION_MESH
 
 // Section：16x16x16 的子区块。Chunk 持有 4 个 Section 沿 Y 方向堆叠。
@@ -222,9 +190,9 @@ public:
     const std::vector<BakedVertex>& getBakedVertices() const { return m_bakedVertices; }
     const std::vector<uint32_t>&   getBakedIndices()  const { return m_bakedIndices;  }
 
-    BakedGpuMesh&       bakedGpu()       { return m_bakedGpu; }
-    const BakedGpuMesh& bakedGpu() const { return m_bakedGpu; }
-    void releaseBakedGpu() { m_bakedGpu.release(); }
+    BakedGpuMesh&       bakedGpu();
+    const BakedGpuMesh& bakedGpu() const;
+    void releaseBakedGpu();
 #endif
 
     // 给定局部坐标 + 面，根据当前 block 状态和给定的"邻居方块"重新计算该面是否可见。
@@ -281,8 +249,8 @@ public:
     void writeAllBlocks(const std::vector<BlockState>& data);
 
     // 缓存 GPU arena slot，避免 rebuildDrawCommands 每帧查 unordered_map
-    ChunkArena::Slot getGpuSlot() const { return m_gpuSlot; }
-    void setGpuSlot(const ChunkArena::Slot& s) { m_gpuSlot = s; }
+    SectionGpuSlot getGpuSlot() const { return m_gpuSlot; }
+    void setGpuSlot(const SectionGpuSlot& s) { m_gpuSlot = s; }
 
 private:
     // section 方块数据 + 读写锁，打包在 BlockBox 里，全程只经 shared_ptr 共享（见 BlockBox.h）。
@@ -309,7 +277,7 @@ private:
     std::vector<BakedVertex> m_bakedVertices;
     std::vector<uint32_t>    m_bakedIndices;
     bool                     m_bakedDirty = true;   // CPU 顶点流是否过期（worker 产出后为 false）
-    BakedGpuMesh             m_bakedGpu;
+    std::shared_ptr<BakedGpuMesh> m_bakedGpu;
 #endif
 
     // section 在世界中的位置信息（由 Chunk 设置）
@@ -318,7 +286,7 @@ private:
     int m_sectionY = 0;   // 0..3，section 起始 worldY = m_sectionY * HEIGHT
 
     // GPU arena slot 缓存：rebuildDrawCommands 直接读此字段，无需查 unordered_map。
-    ChunkArena::Slot m_gpuSlot;
+    SectionGpuSlot m_gpuSlot;
 
     // 光照数据（shared_ptr 共享所有权，与 BlockBox 模式一致）
     std::shared_ptr<SectionLightData> m_lightData;

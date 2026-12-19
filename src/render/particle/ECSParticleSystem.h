@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "../../core.h"
 #include "ParticleCommon.h"
-#include "../../Shader.h"
+#include "../gl/Shader.h"
 #include "entt/entt.hpp"
 #include <vector>
 

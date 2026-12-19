@@ -1,4 +1,10 @@
 ﻿#include "Model.h"
+#include <assimp/Importer.hpp>
+#include <assimp/postprocess.h>
+#include <assimp/scene.h>
+#include <cstring>
+#include <iostream>
+#include "stb/stb_image.h"
 
 void Model::Draw(Shader& shader)
 {

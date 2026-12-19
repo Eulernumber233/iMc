@@ -1,4 +1,5 @@
 ﻿#include "Camera.h"
+#include "Data.h"
 #include "collision/Ray.h"
 #include <iostream>
 #include <limits>

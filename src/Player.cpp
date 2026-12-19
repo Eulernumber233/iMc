@@ -1,14 +1,15 @@
 ﻿#include "Player.h"
+#include <GLFW/glfw3.h>
 #include "chunk/ChunkManager.h"
 #include "save/ChunkSaveManager.h"
 #include "render/RenderSystem.h"
+#include "render/model/PlayerModelRenderer.h"
 #include "UI/UIManager.h"
 #include "item/ItemRegistry.h"
 #include "item/DroppedItemManager.h"
 #include "collision/PhysicsConstants.h"
 #include "collision/AABB.h"
 #include "RuntimeConfig.h"
-#include <GLFW/glfw3.h>
 #include <glm/gtc/constants.hpp>
 #include <iostream>
 #include <algorithm>
@@ -47,6 +48,8 @@ Player::Player(std::shared_ptr<Camera> camera, GLFWwindow* window)
     updateCameraPosition();
 }
 
+Player::~Player() = default;
+
 void Player::initialize(UIManager& uiManager, const std::string& skinPath) {
     m_uiManager = &uiManager;
 
@@ -73,11 +76,16 @@ void Player::initialize(UIManager& uiManager, const std::string& skinPath) {
     m_uiManager->addComponent(m_hotbar);
     m_uiManager->addComponent(m_inventoryUI);
 
-    // 创建并加载玩家模型
+    // 创建并加载玩家模型（CPU 几何在 PlayerModel，GPU 资源在 PlayerModelRenderer）
     m_model = std::make_unique<PlayerModel>();
-    if (!m_model->initialize(skinPath)) {
+    if (!m_model->initialize()) {
         std::cerr << "Player: Failed to initialize PlayerModel" << std::endl;
         m_model.reset();
+    }
+    m_modelRenderer = std::make_unique<PlayerModelRenderer>();
+    if (!m_model || !m_modelRenderer->initialize(*m_model, skinPath)) {
+        std::cerr << "Player: Failed to initialize PlayerModelRenderer" << std::endl;
+        m_modelRenderer.reset();
     }
 }
 

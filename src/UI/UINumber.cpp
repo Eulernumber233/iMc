@@ -60,13 +60,7 @@ inline int glyphAlpha(const FontAtlas& a, int c, int gx, int gy) {
 } // namespace
 
 UINumber::UINumber(const std::string& id) : UIComponent(id) {
-    UIRect::initGeometry();
-    VAO = UIRect::s_VAO;
     visible = false;
-}
-
-UINumber::~UINumber() {
-    if (m_texture) glDeleteTextures(1, &m_texture);
 }
 
 void UINumber::setPixelScale(float s) {
@@ -76,7 +70,7 @@ void UINumber::setPixelScale(float s) {
 }
 
 void UINumber::setValue(int v) {
-    if (v == m_value && m_texture != 0) { visible = (v > 1); return; }
+    if (v == m_value && m_textureVersion != 0) { visible = (v > 1); return; }
     m_value = v;
     if (v > 1) { rebuild(); visible = true; }
     else       { visible = false; }
@@ -140,44 +134,10 @@ void UINumber::rebuild() {
         }
     }
 
-    if (m_texture) glDeleteTextures(1, &m_texture);
-    glGenTextures(1, &m_texture);
-    glBindTexture(GL_TEXTURE_2D, m_texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texW, texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-
+    m_pixels = std::move(buf);
+    m_texW = texW;
+    m_texH = texH;
+    ++m_textureVersion;
     m_texPixels = glm::vec2((float)texW, (float)texH);
     size = m_texPixels * m_pixelScale;
-}
-
-void UINumber::render(const glm::mat4& projection, Shader& shader) {
-    if (!visible || m_texture == 0) return;
-
-    glm::mat4 model = calculateTransform();
-
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
-
-    shader.use();
-    shader.setMat4("uProjection", projection);
-    shader.setMat4("uTransform", model);
-    shader.setVec4("uColor", glm::vec4(1.0f));
-    shader.setFloat("uAlpha", alpha);
-    shader.setInt("uHasTexture", 1);
-    shader.setInt("uIsText", 0);
-
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, m_texture);
-
-    glBindVertexArray(VAO);
-    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
-
-    glEnable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
 }

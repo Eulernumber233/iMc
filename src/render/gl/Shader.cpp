@@ -1,5 +1,6 @@
 ﻿#include "Shader.h"
-#include "RuntimeConfig.h"
+#include "../../RuntimeConfig.h"
+#include "ShaderOptions.h"
 #include <filesystem>
 #include <fstream>
 #include <cstdint>
@@ -7,6 +8,7 @@
 
 // 命令行覆盖，默认 -1（未设置，由 runtime_config.json 决定）
 int Shader::s_forceRecompileOverride = -1;
+
 
 Shader::Shader(const std::initializer_list<
     std::pair<GLenum, const char*>>& shaders,
@@ -16,8 +18,9 @@ Shader::Shader(const std::initializer_list<
     std::string cachePath = cachePathFor(shaders, defines);
 
     // 是否强制重编：命令行显式设置优先，否则读配置
-    bool forceRecompile = (s_forceRecompileOverride >= 0)
-        ? (s_forceRecompileOverride != 0)
+    const int forceOverride = getForceRecompileShadersOverride();
+    bool forceRecompile = (forceOverride >= 0)
+        ? (forceOverride != 0)
         : RuntimeConfig::get().forceRecompileShaders;
 
     if (forceRecompile) {

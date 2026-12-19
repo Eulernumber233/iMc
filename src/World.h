@@ -1,7 +1,7 @@
 ﻿#pragma once
-#include "Shader.h"
+
+struct GLFWwindow;
 #include "Camera.h"
-#include "TextureMgr.h"
 #include "Player.h"
 #include "render/RenderSystem.h"
 #include "chunk/ChunkManager.h"
@@ -156,5 +156,4 @@ private:
 
     // 工具函数
     void showFPS();
-    void RenderQuad();
 };

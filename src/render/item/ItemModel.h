@@ -1,5 +1,6 @@
 ﻿#pragma once
-#include "../core.h"
+#include "../../core.h"
+#include "../gl/GLCommon.h"
 #include <string>
 #include <unordered_map>
 #include <memory>

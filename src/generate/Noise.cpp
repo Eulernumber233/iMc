@@ -1,4 +1,4 @@
-// [file name]: Noise.cpp
+﻿// [file name]: Noise.cpp
 #include "Noise.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/noise.hpp>

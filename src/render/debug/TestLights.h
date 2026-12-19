@@ -1,5 +1,5 @@
 ﻿#pragma once
-#include "TestHarnessConfig.h"
+#include "../../debug/TestHarnessConfig.h"
 #if IMC_TEST_HARNESS
 // ─────────────────────────────────────────────────────────────
 // VSM 移植 · M0 测试台（见 G:/Data/DocsInternship/VSM/VSM-iMc-Port-Design.md §6-P0）
@@ -9,13 +9,13 @@
 //       VAO + 绘制 + 点光打包）、ShadowDebugContext（DebugUI 面板的轻量上下文）。
 // 调用方：RenderSystem（前向 pass 绘制 / lightingPass 打包点光）、DebugUI（面板编辑）。
 // ─────────────────────────────────────────────────────────────
-#include "../render/ShadowConfig.h"
-#include <GL/glew.h>
+#include "../ShadowConfig.h"
+#include "../gl/GLCommon.h"
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <vector>
 
-#include "../Shader.h"
+#include "../gl/Shader.h"
 
 class RuntimeConfig;
 class TestLightScene;

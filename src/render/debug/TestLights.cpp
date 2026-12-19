@@ -1,7 +1,7 @@
 ﻿#include "TestLights.h"
 #if IMC_TEST_HARNESS
 #include <glm/gtc/constants.hpp>
-#include "../collision/PhysicsConstants.h"
+#include "../../collision/PhysicsConstants.h"
 #include <cmath>
 #include <cstddef>
 

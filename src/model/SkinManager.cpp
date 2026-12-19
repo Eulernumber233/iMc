@@ -1,4 +1,4 @@
-#include "SkinManager.h"
+﻿#include "SkinManager.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstdlib>

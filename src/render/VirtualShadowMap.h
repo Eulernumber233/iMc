@@ -11,14 +11,14 @@
 #include "ShadowConfig.h"
 #include "../debug/TestHarnessConfig.h"
 #include "../core.h"
-#include "../Shader.h"
-#include "../chunk/ChunkManager.h"   // DrawElementsIndirectCommand / ShadowCasterSection
+#include "gl/Shader.h"
+#include "chunk/ChunkRenderer.h"   // DrawElementsIndirectCommand / ShadowCasterSection
 #include <vector>
 #include <cstdint>
 #include <functional>
 
 class BlockRenderer;
-class ChunkManager;
+class ChunkRenderer;
 class Section;
 
 class VirtualShadowMap {
@@ -45,7 +45,7 @@ public:
     void markDirty() { m_resourcesDirty = true; }
 
     // 每帧生产：选页（M2 GPU 标记 / M1 CPU 视锥）→ 分配物理页 → 逐页渲染深度到池。
-    void render(const ChunkManager& cm, BlockRenderer& blockRenderer,
+    void render(const ChunkRenderer& cr, BlockRenderer& blockRenderer,
                 const glm::vec3& camPos,
                 const glm::mat4& view, const glm::mat4& proj,
                 const glm::mat4& jitteredProj, GLuint gDepth, GLuint gNormal,
@@ -158,7 +158,7 @@ private:
     void buildDynamicCasterRects();
     void buildDirtyPageCommands();
     void uploadPerPageBuffers();
-    void renderPages(const ChunkManager& cm, BlockRenderer& blockRenderer);
+    void renderPages(const ChunkRenderer& cr, BlockRenderer& blockRenderer);
     void binSectionToPages(LevelState& lv, uint32_t casterIndex,
                            const glm::vec3& worldOrigin);
 

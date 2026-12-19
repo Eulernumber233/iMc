@@ -14,14 +14,13 @@ public:
     void configure(float iconPx, float guiScale);
 
     // 刷新内容：iconName 空 / count<=0 视为空格；durRatio<0 不显示耐久条。
-    // iconTexOverride != 0 时优先用该 GL 纹理（方块物品的等距立方体图标）。
+    // iconTexOverride 有效时优先用该纹理句柄（方块物品的等距立方体图标）。
     void setContent(const std::string& iconName, int count, float durRatio,
-                    GLuint iconTexOverride = 0);
+                    TextureHandle iconTexOverride = {});
     void clear();
 
-    // 拖拽用：当前图标 GL 纹理（空格为 0）
-    GLuint iconTextureID() const { return m_icon ? m_icon->textureID : 0; }
-    bool   hasItem() const { return m_icon && m_icon->visible && m_icon->textureID != 0; }
+    // 拖拽用：当前图标是否有可显示的纹理（空格为 false）
+    bool   hasItem() const { return m_icon && m_icon->visible && m_icon->hasTexture(); }
     float  iconPx() const { return m_iconPx; }
 
 private:

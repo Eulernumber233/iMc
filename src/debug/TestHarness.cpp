@@ -20,7 +20,7 @@
 
 #include <json/json.h>
 #include <GLFW/glfw3.h>
-#include <GL/glew.h>
+#include "../render/gl/GLContext.h"
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -382,11 +382,7 @@ std::string TestHarness::buildStatsJson() {
 
     // GL 错误（不吞掉，便于自动化门禁）
     Json::Value glErrors(Json::arrayValue);
-    for (int guard = 0; guard < 16; ++guard) {
-        GLenum e = glGetError();
-        if (e == GL_NO_ERROR) break;
-        glErrors.append((int)e);
-    }
+    for (int e : render::gl::pollGlErrors()) glErrors.append(e);
     r["gl_errors"] = glErrors;
 
     // Profiler 快照（JSON 字符串，解析失败则原样返回）
@@ -825,11 +821,7 @@ std::string TestHarness::handleCommand(const std::string& line) {
 
         if (name == "gl.error") {
             Json::Value arr(Json::arrayValue);
-            for (int guard = 0; guard < 16; ++guard) {
-                GLenum e = glGetError();
-                if (e == GL_NO_ERROR) break;
-                arr.append((int)e);
-            }
+            for (int e : render::gl::pollGlErrors()) arr.append(e);
             return makeResponse(id, arr);
         }
 

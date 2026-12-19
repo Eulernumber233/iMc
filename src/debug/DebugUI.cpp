@@ -2,19 +2,17 @@
 
 #if IMC_TEST_HARNESS
 
-#include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
 #include "imgui/imgui.h"
-#include "imgui/imgui_impl_glfw.h"
-#include "imgui/imgui_impl_opengl3.h"
+#include "../render/gl/GLContext.h"
 
 #include "../item/HeldDisplayRegistry.h"
 #include "../item/ItemDefinition.h"
 #include "../RuntimeConfig.h"
 
 #if IMC_SHADOW_VSM
-#include "TestLights.h"
+#include "../render/debug/TestLights.h"
 #endif
 
 #include <sstream>
@@ -27,23 +25,13 @@ DebugUI::~DebugUI() {
 
 void DebugUI::init(GLFWwindow* window) {
     if (m_inited) return;
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;             // 不生成 imgui.ini（不持久化窗口布局）
-    ImGui::StyleColorsDark();
-    // install_callbacks = true：ImGui 安装自己的 GLFW 回调，并链式转发给
-    // World 之前注册的回调（故游戏输入回调仍会触发；由 World 按 isVisible 决定是否处理）
-    ImGui_ImplGlfw_InitForOpenGL(window, true);
-    ImGui_ImplOpenGL3_Init("#version 460");
+    render::gl::debugUiBackendInit(window);
     m_inited = true;
 }
 
 void DebugUI::shutdown() {
     if (!m_inited) return;
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
+    render::gl::debugUiBackendShutdown();
     m_inited  = false;
     m_visible = false;
 }
@@ -61,18 +49,12 @@ void DebugUI::toggle(GLFWwindow* window, bool cursorLockedWhenHidden) {
 void DebugUI::draw(const ItemDefinition* heldDef, int fbWidth, int fbHeight) {
     if (!m_inited || !m_visible) return;
 
-    ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
-    ImGui::NewFrame();
+    render::gl::debugUiBackendNewFrame();
 
     buildPanels(heldDef);
     if (m_showDemo) ImGui::ShowDemoWindow(&m_showDemo);
 
-    ImGui::Render();
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, fbWidth, fbHeight);
-    // OpenGL3 后端会自行备份/恢复 GL 状态，不会把 blend/depth 等泄漏给下一帧
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    render::gl::debugUiBackendRender(fbWidth, fbHeight);
 }
 
 void DebugUI::buildPanels(const ItemDefinition* heldDef) {

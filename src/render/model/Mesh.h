@@ -1,7 +1,10 @@
 ﻿#pragma once
 
 
-#include "../Shader.h"
+#include "../gl/Shader.h"
+#include <assimp/types.h>
+#include <string>
+#include <vector>
 
 struct VertexMode {
     glm::vec3 Position;

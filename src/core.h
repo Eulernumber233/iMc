@@ -2,27 +2,23 @@
 #ifndef _CORE_H_
 #define _CORE_H_
 
-
-
-#include <GL/glew.h>
-#include <GLFW/glfw3.h>
+// 基础公共头：只放平台/渲染无关的东西（glm、STL、全局常量）。
+// 不要在这里 include OpenGL / GLFW / Assimp / stb，避免所有 TU 被动依赖 GPU API。
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
-#include <assimp/Importer.hpp>
-#include <assimp/scene.h>
-#include <assimp/postprocess.h>
-#include <assimp/types.h>
-#include "stb/stb_image.h"
 
-#include <string>
-#include <fstream>
-#include <sstream>
-#include <iostream>
-#include <vector>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
-#include <unordered_map>
+#include <fstream>
+#include <iostream>
 #include <memory>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace RenderConstants {
     constexpr int MAX_INSTANCES = 20; // 弃用

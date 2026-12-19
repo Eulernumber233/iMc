@@ -2,9 +2,6 @@
 #include "UIHotbar.h"
 #include <algorithm>
 #include <iostream>
-#include <fstream>
-#include <sstream>
-#include "../TextureMgr.h"
 
 UIComponent::UIComponent(const std::string& id) : id(id) {}
 
@@ -49,282 +46,53 @@ glm::mat4 UIComponent::calculateTransform() const {
 // UIRect
 // ============================================================================
 
-GLuint UIRect::s_VAO = 0;
-GLuint UIRect::s_VBO = 0;
-GLuint UIRect::s_EBO = 0;
-bool UIRect::s_geometryInitialized = false;
-
-UIRect::UIRect(const std::string& id) : UIComponent(id) {
-    if (!s_geometryInitialized) {
-        initGeometry();
-    }
-    VAO = s_VAO;
-    VBO = s_VBO;
-    EBO = s_EBO;
-}
-
+UIRect::UIRect(const std::string& id) : UIComponent(id) {}
 UIRect::~UIRect() {}
-
-void UIRect::initGeometry() {
-    float vertices[] = {
-        0.0f, 1.0f,   0.0f, 0.0f,
-        0.0f, 0.0f,   0.0f, 1.0f,
-        1.0f, 0.0f,   1.0f, 1.0f,
-        1.0f, 1.0f,   1.0f, 0.0f
-    };
-    unsigned int indices[] = { 0, 1, 2, 0, 2, 3 };
-
-    glGenVertexArrays(1, &s_VAO);
-    glGenBuffers(1, &s_VBO);
-    glGenBuffers(1, &s_EBO);
-
-    glBindVertexArray(s_VAO);
-    glBindBuffer(GL_ARRAY_BUFFER, s_VBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_EBO);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
-
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
-        (void*)(2 * sizeof(float)));
-    glEnableVertexAttribArray(1);
-
-    glBindVertexArray(0);
-    s_geometryInitialized = true;
-}
-
-void UIRect::resetGeometry() {
-    if (s_geometryInitialized) {
-        glDeleteVertexArrays(1, &s_VAO);
-        glDeleteBuffers(1, &s_VBO);
-        glDeleteBuffers(1, &s_EBO);
-        s_VAO = s_VBO = s_EBO = 0;
-        s_geometryInitialized = false;
-    }
-}
-
-void UIRect::render(const glm::mat4& projection, Shader& shader) {
-    if (!visible) return;
-
-    glm::mat4 model = calculateTransform();
-
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
-
-    shader.use();
-    shader.setMat4("uProjection", projection);
-    shader.setMat4("uTransform", model);
-    shader.setVec4("uColor", color);
-    shader.setFloat("uAlpha", alpha);
-    shader.setInt("uHasTexture", 0);
-    shader.setInt("uIsRounded", borderRadius > 0.0f ? 1 : 0);
-
-    if (borderRadius > 0.0f) {
-        shader.setVec2("uSize", size);
-        shader.setFloat("uRadius", borderRadius);
-    }
-
-    glBindVertexArray(VAO);
-    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
-
-    glEnable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-}
 
 // ============================================================================
 // UIImage
 // ============================================================================
 
-GLuint UIImage::s_VAO = 0;
-GLuint UIImage::s_VBO = 0;
-GLuint UIImage::s_EBO = 0;
-bool UIImage::s_geometryInitialized = false;
-
-UIImage::UIImage(const std::string& id) : UIComponent(id) {
-    if (!s_geometryInitialized) {
-        initGeometry();
-    }
-    VAO = s_VAO;
-    VBO = s_VBO;
-    EBO = s_EBO;
-}
-
+UIImage::UIImage(const std::string& id) : UIComponent(id) {}
 UIImage::~UIImage() {}
-
-void UIImage::initGeometry() {
-    UIRect::initGeometry();
-    s_VAO = UIRect::s_VAO;
-    s_VBO = UIRect::s_VBO;
-    s_EBO = UIRect::s_EBO;
-    s_geometryInitialized = true;
-}
-
-void UIImage::resetGeometry() {
-    if (s_geometryInitialized) {
-        s_VAO = s_VBO = s_EBO = 0;
-        s_geometryInitialized = false;
-    }
-}
-
-void UIImage::render(const glm::mat4& projection, Shader& shader) {
-    if (!visible || textureID == 0) return;
-
-    glm::mat4 model = calculateTransform();
-
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
-
-    shader.use();
-    shader.setMat4("uProjection", projection);
-    shader.setMat4("uTransform", model);
-    shader.setVec4("uColor", color);
-    shader.setFloat("uAlpha", alpha);
-    shader.setInt("uHasTexture", 1);
-    shader.setInt("uIsText", 0);
-
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, textureID);
-
-    glBindVertexArray(VAO);
-    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
-
-    glBindVertexArray(0);
-
-    glEnable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-}
 
 bool UIImage::containsPoint(const glm::vec2& point) const {
     return UIComponent::containsPoint(point);
 }
 
 bool UIImage::loadTextureByFilePath(const std::string& filepath) {
+    (void)filepath;
     return false;
 }
 
-bool UIImage::loadTextureByGLid(GLuint ID) {
-    textureID = ID;
-    return textureID != 0;
+bool UIImage::loadTextureByHandle(TextureHandle handle) {
+    textureOverride = handle;
+    textureName.clear();
+    return handle.valid();
 }
 
 bool UIImage::loadTextureByTextureName(const std::string& texturename) {
-    textureID = TextureMgr::GetInstance()->GetTexture2D(texturename);
-    return textureID != 0;
+    textureName = texturename;
+    textureOverride = TextureHandle{};
+    return !textureName.empty();
 }
 
 // ============================================================================
 // UIText
 // ============================================================================
 
-std::unordered_map<std::string, UIText::FontInfo> UIText::s_fonts;
-GLuint UIText::s_VAO = 0;
-GLuint UIText::s_VBO = 0;
-GLuint UIText::s_EBO = 0;
-bool UIText::s_geometryInitialized = false;
-
-UIText::UIText(const std::string& id) : UIComponent(id) {
-    if (!s_geometryInitialized) {
-        initGeometry();
-    }
-    VAO = s_VAO;
-    VBO = s_VBO;
-    EBO = s_EBO;
-}
-
-UIText::~UIText() {
-    if (m_textTexture != 0) {
-        glDeleteTextures(1, &m_textTexture);
-    }
-}
-
-void UIText::initGeometry() {
-    UIRect::initGeometry();
-    s_VAO = UIRect::s_VAO;
-    s_VBO = UIRect::s_VBO;
-    s_EBO = UIRect::s_EBO;
-    s_geometryInitialized = true;
-}
-
-void UIText::resetGeometry() {
-    if (s_geometryInitialized) {
-        s_VAO = s_VBO = s_EBO = 0;
-        s_geometryInitialized = false;
-    }
-}
+UIText::UIText(const std::string& id) : UIComponent(id) {}
+UIText::~UIText() {}
 
 void UIText::setText(const std::string& text) {
     this->text = text;
-    updateTexture();
-}
-
-void UIText::render(const glm::mat4& projection, Shader& shader) {
-    if (!visible || text.empty() || m_textTexture == 0) return;
-
-    glm::mat4 model = calculateTransform();
-
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
-
-    shader.use();
-    shader.setMat4("uProjection", projection);
-    shader.setMat4("uTransform", model);
-    shader.setVec4("uColor", color);
-    shader.setFloat("uAlpha", alpha);
-    shader.setInt("uHasTexture", 1);
-    shader.setInt("uIsText", 1);
-    shader.setVec4("uTextColor", textColor);
-
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, m_textTexture);
-
-    glBindVertexArray(VAO);
-    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
-    glBindVertexArray(0);
-
-    glEnable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-}
-
-void UIText::updateTexture() {
-    if (m_textTexture != 0) {
-        glDeleteTextures(1, &m_textTexture);
-    }
-
-    glGenTextures(1, &m_textTexture);
-    glBindTexture(GL_TEXTURE_2D, m_textTexture);
-
-    const int texSize = 64;
-    std::vector<unsigned char> pixels(texSize * texSize * 4, 255);
-
-    for (int i = 0; i < text.length() && i < 8; i++) {
-        int x = i * 8;
-        for (int y = 20; y < 44; y++) {
-            int idx = (y * texSize + x + 2) * 4;
-            pixels[idx] = 0;
-            pixels[idx + 1] = 0;
-            pixels[idx + 2] = 0;
-            pixels[idx + 3] = 255;
-        }
-    }
-
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texSize, texSize, 0,
-        GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-    glGenerateMipmap(GL_TEXTURE_2D);
-
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-    m_textureSize = glm::vec2(texSize, texSize);
-    size = glm::vec2(texSize, texSize);
+    ++m_textVersion;
+    size = glm::vec2(64.0f, 64.0f);
 }
 
 bool UIText::loadFont(const std::string& name, const std::string& texturePath,
     const std::string& configPath) {
+    (void)name; (void)texturePath; (void)configPath;
     return true;
 }
 
@@ -357,25 +125,8 @@ void UIButton::setLabel(const std::string& label) {
     );
 }
 
-void UIButton::render(const glm::mat4& projection, Shader& shader) {
-    if (!visible) return;
-
-    m_background->position = position;
-    m_background->size = size;
-    m_background->visible = visible;
-    m_background->render(projection, shader);
-
-    if (!label.empty()) {
-        m_label->position = position + glm::vec2(
-            (size.x - m_label->size.x) * 0.5f,
-            (size.y - m_label->size.y) * 0.5f
-        );
-        m_label->visible = visible;
-        m_label->render(projection, shader);
-    }
-}
-
 void UIButton::update(float deltaTime) {
+    (void)deltaTime;
     if (isHovered && !m_isPressed) {
         m_background->color = hoverColor;
     } else if (m_isPressed) {
@@ -432,20 +183,6 @@ std::shared_ptr<UIComponent> UIContainer::getComponent(const std::string& id) {
     return nullptr;
 }
 
-void UIContainer::render(const glm::mat4& projection, Shader& shader) {
-    if (!visible) return;
-
-    for (const auto& comp : m_children) {
-        if (comp->visible) {
-            glm::vec2 finalPos = position - size * anchor;
-            glm::mat4 containerTransform = glm::translate(glm::mat4(1.0f),
-                glm::vec3(finalPos, 0.0f));
-            glm::mat4 combinedProjection = projection * containerTransform;
-            comp->render(combinedProjection, shader);
-        }
-    }
-}
-
 void UIContainer::update(float deltaTime) {
     if (!visible) return;
     for (const auto& comp : m_children) {
@@ -464,20 +201,12 @@ UIManager::~UIManager() {
 void UIManager::initialize(int screenWidth, int screenHeight) {
     m_screenWidth = screenWidth;
     m_screenHeight = screenHeight;
-
-    m_uiShader.setInt("uTexture", 0);
-
     std::cout << "UIManager initialized successfully!" << std::endl;
 }
 
 void UIManager::shutdown() {
     m_components.clear();
     m_sortedComponents.clear();
-
-    // Reset static geometry so next session recreates VAOs in new GL context
-    UIRect::resetGeometry();
-    UIImage::resetGeometry();
-    UIText::resetGeometry();
 }
 
 void UIManager::addComponent(std::shared_ptr<UIComponent> component) {
@@ -502,20 +231,6 @@ void UIManager::update(float deltaTime) {
     for (const auto& pair : m_components) {
         if (pair.second->visible) {
             pair.second->update(deltaTime);
-        }
-    }
-}
-
-void UIManager::render() {
-    if (m_sortedComponents.empty()) return;
-
-    glm::mat4 projection = glm::ortho(0.0f, (float)m_screenWidth,
-        0.0f, (float)m_screenHeight,
-        -1.0f, 1.0f);
-
-    for (const auto& component : m_sortedComponents) {
-        if (component->visible) {
-            component->render(projection, m_uiShader);
         }
     }
 }
@@ -564,6 +279,7 @@ void UIManager::handleMouseMove(float x, float y) {
 }
 
 void UIManager::handleMouseScroll(float xoffset, float yoffset) {
+    (void)xoffset;
     for (const auto& pair : m_components) {
         auto component = pair.second;
         if (auto hotbar = std::dynamic_pointer_cast<UIHotbar>(component)) {

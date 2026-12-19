@@ -1,20 +1,23 @@
 ﻿#include "RenderSystem.h"
+#include "gl/BakedGpuMesh.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
-#include "../TextureMgr.h"
+#include "gl/TextureMgr.h"
+#include "gl/GLContext.h"
 #include "../UI/UIHotbar.h"
 #include "../Player.h"
 #include "../model/PlayerModel.h"
+#include "model/PlayerModelRenderer.h"
 #include "../model/SkinManager.h"
 #include "stb/stb_image.h"
 #include "../debug/Profiler.h"
 #include "../net/NetManager.h"
 #include "../collision/PhysicsConstants.h"
 #include "../RuntimeConfig.h"
-#include "../item/ItemModel.h"
+#include "item/ItemModel.h"
 #include "../item/ItemDefinition.h"
-#include "../item/BlockItemModel.h"
+#include "item/BlockItemModel.h"
 #include "../item/ItemRegistry.h"
 #include "../chunk/BlockModel.h"
 #include "../chunk/Section.h"
@@ -379,6 +382,8 @@ RenderSystem::RenderSystem(int screenWidth, int screenHeight)
 }
 
 RenderSystem::~RenderSystem() {
+    m_uiRenderer.shutdown();
+    m_chunkRenderer.shutdown();
 #if IMC_SHADOW_VSM
 #if IMC_TEST_HARNESS
     if (m_testLights) m_testLights->shutdown();
@@ -442,7 +447,8 @@ bool RenderSystem::initialize() {
     }
 
     // 远程玩家模型（共享几何体，不同皮肤可后续扩展）
-    m_remotePlayerModel.initialize("assets/model/player/wide/steve.png");
+    m_remotePlayerModel.initialize();
+    m_remotePlayerRenderer.initialize(m_remotePlayerModel, "assets/model/player/wide/steve.png");
 
     // 初始化皮肤管理器并预加载所有皮肤纹理
     SkinManager::instance().init("assets/model/player/wide");
@@ -680,7 +686,7 @@ void RenderSystem::generateBlockIcons() {
         glBindTexture(GL_TEXTURE_2D_ARRAY, m_blockTextureArray);
         cube->draw();
 
-        def.guiIconTexture = tex;
+        def.guiIconTexture = TextureHandle{ tex };
         m_blockIconTextures.push_back(tex);
     });
 
@@ -698,6 +704,7 @@ void RenderSystem::generateBlockIcons() {
 // 添加新的initUI方法
 void RenderSystem::initUI() {
     m_uiManager.initialize(m_screenWidth, m_screenHeight);
+    m_uiRenderer.initialize();
 
     // 加载UI纹理（如果尚未加载）
     auto texMgr = TextureMgr::GetInstance();
@@ -764,8 +771,12 @@ void RenderSystem::renderUI() {
     // 更新UI
     m_uiManager.update(0.016f);
 
-    // 渲染UI
-    m_uiManager.render();
+    // 渲染UI（由渲染侧 UIRenderer 遍历组件树发出 GL 绘制）
+    m_uiRenderer.render(m_uiManager, m_screenWidth, m_screenHeight);
+}
+
+void RenderSystem::onFramebufferResize(int width, int height) {
+    render::gl::setViewport(0, 0, width, height);
 }
 
 
@@ -1337,7 +1348,7 @@ void RenderSystem::createScreenQuad() {
     glBindVertexArray(0);
 }
 
-void RenderSystem::render(const ChunkManager& chunkManager,
+void RenderSystem::render(ChunkManager& chunkManager,
     const glm::mat4& view,
     const glm::mat4& projection,
     std::shared_ptr<Camera> camera,
@@ -1349,6 +1360,9 @@ void RenderSystem::render(const ChunkManager& chunkManager,
 
     PROFILE_SCOPE("RenderSystem::render");
     m_currentTime += deltaTime;
+
+    // 区块 GPU 同步（上传脏 section/光照 + 构建/剔除 draw list）——必须在所有绘制 pass 之前
+    { PROFILE_SCOPE("chunkRenderer.sync"); m_chunkRenderer.sync(chunkManager); }
 
     // 逐帧统计计数
     m_drawCalls = 0;
@@ -1388,7 +1402,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
     const glm::mat4& geoProj = useTaa ? jitteredProj : projection;
 
     // 几何通道：渲染方块到 G-Buffer（抖动投影）
-    { PROFILE_SCOPE("geometryPass"); geometryPass(chunkManager, view, geoProj); }
+    { PROFILE_SCOPE("geometryPass"); geometryPass(view, geoProj); }
 
     // HBAO 通道：位置重建/投影必须用与深度一致的 geoProj（深度由 geoProj 写入）。
     // jitter 是全屏统一的亚像素平移，不会给 AO 引入偏置。
@@ -1425,7 +1439,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
             },
             dynamicBounds);
 
-        m_vsm->render(chunkManager, m_blockRenderer, camera->Position,
+        m_vsm->render(m_chunkRenderer, m_blockRenderer, camera->Position,
                       view, projection, geoProj, m_depthTexture, m_gNormal,
                       m_screenWidth, m_screenHeight,
                       glm::normalize(lightDir), m_sunIntensity);
@@ -1464,7 +1478,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
 #endif
     {
         PROFILE_SCOPE("sunShineShadowMap");
-        sunShineShadowMap(chunkManager, camera, view, projection, player, netManager);
+        sunShineShadowMap(camera, view, projection, player, netManager);
 #if IMC_SHADOW_VSM && IMC_TEST_HARNESS
         // 回到 CSM 时清空 VSM 统计，避免面板显示上一帧的旧值
         m_shadowDebugCtx.pagesRequested = 0;
@@ -1504,7 +1518,7 @@ void RenderSystem::render(const ChunkManager& chunkManager,
 
     // 4. 光照通道：计算结果到 lightingFBO（读取累积后的阴影可见度）
     //    深度由 geoProj（抖动）写入，故位置重建必须用同一 geoProj 的逆，否则世界坐标有偏移
-    { PROFILE_SCOPE("lightingPass"); lightingPass(camera, view, geoProj, chunkManager, temporal); }
+    { PROFILE_SCOPE("lightingPass"); lightingPass(camera, view, geoProj, temporal); }
 
     // 5. 将光照颜色复制到合成 FBO
     //    深度无需 blit：compositeFBO 直接共享 G-Buffer 的深度纹理
@@ -1655,8 +1669,7 @@ void RenderSystem::RenderQuad()
     glBindVertexArray(0);
 }
 
-void RenderSystem::geometryPass(const ChunkManager& chunkManager,
-    const glm::mat4& view,
+void RenderSystem::geometryPass(const glm::mat4& view,
     const glm::mat4& projection) {
     // 绑定G-Buffer
     glBindFramebuffer(GL_FRAMEBUFFER, m_gBuffer);
@@ -1681,24 +1694,24 @@ void RenderSystem::geometryPass(const ChunkManager& chunkManager,
 #ifdef IMC_BAKED_SECTION_MESH
     {
         m_drawCalls += m_blockRenderer.renderBakedSections(
-            chunkManager.getVisibleSections(), view, projection);
-        m_totalInstances += (int)chunkManager.getVisibleSections().size();
+            m_chunkRenderer.getVisibleSections(), view, projection);
+        m_totalInstances += (int)m_chunkRenderer.getVisibleSections().size();
     }
 #else
     {
         // 绑定 VBO
-        m_blockRenderer.bindArenaVBO(chunkManager.getArenaVBO());
+        m_blockRenderer.bindArenaVBO(m_chunkRenderer.getArenaVBO());
 
         // section base SSBO 绑到 binding=0，shader 用 gl_DrawID 索引还原方块世界坐标
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, chunkManager.getSectionBaseSSBO());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_chunkRenderer.getSectionBaseSSBO());
 
-        const auto& cmds = chunkManager.getDrawCommands();
+        const auto& cmds = m_chunkRenderer.getDrawCommands();
         if (!cmds.empty()) {
-            if constexpr (ChunkManager::kUseGpuFrustumCulling)
+            if constexpr (ChunkRenderer::kUseGpuFrustumCulling)
                 glMemoryBarrier(GL_COMMAND_BARRIER_BIT);
-            m_blockRenderer.render(chunkManager.getIndirectBuffer(), (int)cmds.size(), view, projection);
+            m_blockRenderer.render(m_chunkRenderer.getIndirectBuffer(), (int)cmds.size(), view, projection);
             m_drawCalls++;     // 一次 MDI 算一次 draw call
-            m_totalInstances += chunkManager.getVisibleInstanceCount();
+            m_totalInstances += m_chunkRenderer.getVisibleInstanceCount();
         }
     }
 #endif
@@ -1911,7 +1924,7 @@ glm::mat4 RenderSystem::computeCascadeMatrix(float splitNear, float splitFar,
     return lightProjection * lightView;
 }
 
-void RenderSystem::sunShineShadowMap(const ChunkManager& chunkManager, const std::shared_ptr<Camera>camera,
+void RenderSystem::sunShineShadowMap(const std::shared_ptr<Camera>camera,
     const glm::mat4& camView, const glm::mat4& camProj,
     Player* player, NetManager* netManager)
 {
@@ -1946,12 +1959,12 @@ void RenderSystem::sunShineShadowMap(const ChunkManager& chunkManager, const std
     glDepthMask(GL_TRUE);
     glCullFace(GL_BACK);
 #ifndef IMC_BAKED_SECTION_MESH
-    m_blockRenderer.bindArenaVBO(chunkManager.getArenaVBO());
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, chunkManager.getSectionBaseSSBO());
-    const auto& cmds = chunkManager.getDrawCommands();
+    m_blockRenderer.bindArenaVBO(m_chunkRenderer.getArenaVBO());
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_chunkRenderer.getSectionBaseSSBO());
+    const auto& cmds = m_chunkRenderer.getDrawCommands();
 
     // 确保 compute shader 对 indirect buffer 的写入对 MDI 可见
-    if (ChunkManager::kUseGpuFrustumCulling)
+    if (ChunkRenderer::kUseGpuFrustumCulling)
         if (!cmds.empty())
             glMemoryBarrier(GL_COMMAND_BARRIER_BIT);
 #endif
@@ -1970,11 +1983,11 @@ void RenderSystem::sunShineShadowMap(const ChunkManager& chunkManager, const std
 #ifdef IMC_BAKED_SECTION_MESH
         // 烘焙路径：每级联也是逐 section 一条 glDrawElements
         m_drawCalls += m_blockRenderer.renderBakedDepth(
-            chunkManager.getVisibleSections(), m_cascadeLightMatrix[i]);
+            m_chunkRenderer.getVisibleSections(), m_cascadeLightMatrix[i]);
 #else
         if (!cmds.empty()) {
             // renderDepth 的 near/far 参数 PCSS 不使用（projCoords.z 已是 [0,1] 线性），传 0/1 占位
-            m_blockRenderer.renderDepth(chunkManager.getIndirectBuffer(), (int)cmds.size(),
+            m_blockRenderer.renderDepth(m_chunkRenderer.getIndirectBuffer(), (int)cmds.size(),
                 m_cascadeLightMatrix[i], 0.0f, 1.0f);
             m_drawCalls++;
         }
@@ -1987,9 +2000,9 @@ void RenderSystem::sunShineShadowMap(const ChunkManager& chunkManager, const std
 
         // 本机玩家模型（第三人称时渲染；第一人称相机在头部内，自己看不到自己的影子）
         if (player && player->shouldRenderOwnModel()) {
-            PlayerModel* pm = player->getModel();
-            if (pm) {
-                pm->drawPosed(m_modelDepthShader,
+            PlayerModelRenderer* pmr = player->getModelRenderer();
+            if (pmr) {
+                pmr->drawPosed(m_modelDepthShader,
                     player->getModelFootPosition(), player->getPose());
             }
         }
@@ -2004,7 +2017,7 @@ void RenderSystem::sunShineShadowMap(const ChunkManager& chunkManager, const std
                 if (pos.x == 0.0f && pos.y == 0.0f && pos.z == 0.0f) continue;
                 glm::vec3 footPos = pos;
                 footPos.y -= PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f;
-                m_remotePlayerModel.drawPosed(m_modelDepthShader,
+                m_remotePlayerRenderer.drawPosed(m_modelDepthShader,
                     footPos, rp->animator.getPose());
             }
         }
@@ -2147,7 +2160,7 @@ void RenderSystem::shadowAccumulatePass(const glm::mat4& invViewProj, const glm:
 
 void RenderSystem::lightingPass(const std::shared_ptr<Camera>camera
     , const glm::mat4& view, const glm::mat4& projection,
-    const ChunkManager& chunkManager, bool useShadowAccum) {
+    bool useShadowAccum) {
     glBindFramebuffer(GL_FRAMEBUFFER, m_lightingFBO);
     glViewport(0, 0, m_screenWidth, m_screenHeight);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -2172,11 +2185,11 @@ void RenderSystem::lightingPass(const std::shared_ptr<Camera>camera
     glBindTexture(GL_TEXTURE_2D, useShadowAccum ? m_shadowAccum[m_shadowAccumCurrIdx] : m_shadowVisCurr);
 
     // ── 绑定光照缓存 SSBO ──────────────────────────────────────────
-    chunkManager.bindLightSSBOs();
+    m_chunkRenderer.bindLightSSBOs();
 
     // 设置 section 查找范围（供着色器将世界坐标映射到 section 偏移表）
-    glm::ivec3 secMin  = chunkManager.getCachedLightSecMin();
-    glm::ivec3 secRange = chunkManager.getCachedLightSecRange();
+    glm::ivec3 secMin  = m_chunkRenderer.getCachedLightSecMin();
+    glm::ivec3 secRange = m_chunkRenderer.getCachedLightSecRange();
     m_deferredLightingShader.setVec3("camSecMin", glm::vec3(secMin));
     m_deferredLightingShader.setVec3("camSecRange", glm::vec3(secRange));
 
@@ -2252,14 +2265,14 @@ void RenderSystem::collectPlayerShadowCasters(
 
     // 顺序约定：先本机，再远程（getPlayers() 的迭代顺序）。绘制侧按同一索引取。
     if (player && player->shouldRenderOwnModel()) {
-        PlayerModel* pm = player->getModel();
-        if (pm) {
+        PlayerModelRenderer* pmr = player->getModelRenderer();
+        if (pmr) {
             const glm::vec3 foot = player->getModelFootPosition();
             ShadowGeometryChange b;
             b.min = foot - glm::vec3(0.4f, 0.0f, 0.4f);
             b.max = foot + glm::vec3(0.4f, PhysicsConstants::PLAYER_HEIGHT_STANDING + 0.1f, 0.4f);
             outBounds.push_back(b);
-            outItems.push_back({ pm, &player->getPose(), foot });
+            outItems.push_back({ pmr, &player->getPose(), foot });
         }
     }
 
@@ -2278,7 +2291,7 @@ void RenderSystem::collectPlayerShadowCasters(
 
             glm::vec3 footPos = pos;
             footPos.y -= PhysicsConstants::PLAYER_HEIGHT_STANDING * 0.5f;
-            outItems.push_back({ &m_remotePlayerModel, &rp->animator.getPose(), footPos });
+            outItems.push_back({ &m_remotePlayerRenderer, &rp->animator.getPose(), footPos });
         }
     }
 }
@@ -2388,7 +2401,7 @@ void RenderSystem::renderDroppedItems(const glm::mat4& view, const glm::mat4& pr
                 cube->draw();
             }
         } else {
-            if (def->iconTexture == 0 || def->iconPath.empty()) continue;
+            if (!def->iconTexture.valid() || def->iconPath.empty()) continue;
             const ItemModel* model = ItemModelCache::instance().get(def->id, def->iconPath);
             if (!model) continue;
             if (!extrudeShaderReady) {
@@ -2400,7 +2413,7 @@ void RenderSystem::renderDroppedItems(const glm::mat4& view, const glm::mat4& pr
                 extrudeShaderReady = true;
             }
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, def->iconTexture);
+            glBindTexture(GL_TEXTURE_2D, def->iconTexture.id);
             for (int k = 0; k < layers; ++k) {
                 glm::vec2 off = layerOffset(k);
                 // 挤出卡片沿本地 z（厚度轴）铺开，形成多张叠加的层次感
@@ -2480,7 +2493,8 @@ void RenderSystem::renderModel(const std::shared_ptr<Camera> camera,
 {
     if (!player) return;
     PlayerModel* model = player->getModel();
-    if (!model) return;
+    PlayerModelRenderer* modelRenderer = player->getModelRenderer();
+    if (!model || !modelRenderer) return;
     // 第一人称时不渲染自己的模型（避免从头部内部看到贴图）
     if (!player->shouldRenderOwnModel()) return;
 
@@ -2502,7 +2516,7 @@ void RenderSystem::renderModel(const std::shared_ptr<Camera> camera,
     setSunlightUniforms(m_modeShader, view);
 
     // 使用动画姿态绘制
-    model->drawPosed(m_modeShader, player->getModelFootPosition(), player->getPose());
+    modelRenderer->drawPosed(m_modeShader, player->getModelFootPosition(), player->getPose());
 
     // 第三人称：把手持物挂到右手骨骼（跟随走路摆臂 / 破坏方块挥手）
     ItemStack* held = player->getSelectedStack();
@@ -2520,7 +2534,8 @@ void RenderSystem::renderFirstPersonHand(Player* player, float deltaTime)
     // 第三人称下不画第一人称手（此时画的是完整玩家模型）
     if (player->isThirdPerson()) return;
     PlayerModel* model = player->getModel();
-    if (!model) return;
+    PlayerModelRenderer* modelRenderer = player->getModelRenderer();
+    if (!model || !modelRenderer) return;
 
     // 手臂本体参数从独立 JSON（held_display.json 的 "arm"）灌入，改完不用重编即可微调。
     model->handConfig = HeldDisplayRegistry::instance().armConfig();
@@ -2564,11 +2579,9 @@ void RenderSystem::renderFirstPersonHand(Player* player, float deltaTime)
     ItemStack* held = player->getSelectedStack();
     bool holdingItem = (held && !held->empty() && held->def);
 
-    // 挥手量：每帧只推进一次。空手 → drawFirstPersonHand 内部推进；持物 → 这里推进。
-    PlayerModel::HandSwing sw;
-    if (holdingItem) {
-        sw = model->advanceHandSwing(player->isLeftMousePressed(), deltaTime);
-    } else {
+    // 挥手量：每帧只推进一次（空手/持物共用同一挥手状态）。
+    PlayerModel::HandSwing sw = model->advanceHandSwing(player->isLeftMousePressed(), deltaTime);
+    if (!holdingItem) {
         m_modeShader.use();
         m_modeShader.setMat4("projection", handProj);
         m_modeShader.setMat4("view", handView);
@@ -2584,8 +2597,8 @@ void RenderSystem::renderFirstPersonHand(Player* player, float deltaTime)
         m_modeShader.setVec3("sunShineDiffuse", m_sunDiffuseColor * sunWeight);
         m_modeShader.setVec3("sunShineDir", lightDir);
         m_modeShader.setFloat("sunShineIntensity", 0.0f); // 手在相机空间跳过 PCSS
-        // 摆放/挥手/model 矩阵均由模型内部按 handConfig 完成（点击一次、长按循环）
-        model->drawFirstPersonHand(m_modeShader, player->isLeftMousePressed(), deltaTime);
+        // 摆放/model 矩阵由渲染器按 handConfig + 本帧挥手量完成
+        modelRenderer->drawFirstPersonHand(m_modeShader, model->handConfig, sw);
     }
 
     if (!holdingItem) return;
@@ -2655,7 +2668,7 @@ void RenderSystem::drawHeldItem(const ItemDefinition* def, const glm::mat4& mode
         cube->draw();
         glEnable(GL_CULL_FACE);
         glBindVertexArray(0);
-    } else if (def->iconTexture != 0 && !def->iconPath.empty()) {
+    } else if (def->iconTexture.valid() && !def->iconPath.empty()) {
         const ItemModel* im = ItemModelCache::instance().get(def->id, def->iconPath);
         if (!im) return;
         glDisable(GL_CULL_FACE); // 挤出模型两面可见
@@ -2666,7 +2679,7 @@ void RenderSystem::drawHeldItem(const ItemDefinition* def, const glm::mat4& mode
         m_itemShader.setInt("texture_diffuse1", 0);
         m_itemShader.setMat4("model", model);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, def->iconTexture);
+        glBindTexture(GL_TEXTURE_2D, def->iconTexture.id);
         im->draw();
         glEnable(GL_CULL_FACE); // 恢复
         glBindVertexArray(0);
@@ -2754,10 +2767,10 @@ void RenderSystem::renderRemotePlayers(NetManager* netManager,
         GLuint skinTex = 0;
         auto it = m_skinTextures.find(player->skinName);
         if (it != m_skinTextures.end()) skinTex = it->second;
-        if (skinTex && skinTex != m_remotePlayerModel.getTextureID()) {
-            m_remotePlayerModel.drawPosed(m_modeShader, footPos, idlePose, skinTex);
+        if (skinTex && skinTex != m_remotePlayerRenderer.getTextureID()) {
+            m_remotePlayerRenderer.drawPosed(m_modeShader, footPos, idlePose, skinTex);
         } else {
-            m_remotePlayerModel.drawPosed(m_modeShader, footPos, idlePose);
+            m_remotePlayerRenderer.drawPosed(m_modeShader, footPos, idlePose);
         }
 
         // 远程玩家手持物：按复制过来的 heldItemId 解析定义，挂到右手骨骼（同第三人称）

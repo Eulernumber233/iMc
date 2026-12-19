@@ -1,5 +1,4 @@
 ﻿#include "BlockModel.h"
-#include "../TextureMgr.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
@@ -217,7 +216,7 @@ void BlockModelRegistry::addState(BlockType type, uint8_t orient, uint8_t varian
 }
 
 void BlockModelRegistry::registerTorch() {
-    int layer = TextureMgr::GetInstance()->GetTextureLayerIndex("torch");
+    int layer = BlockFaceType::lookupTextureLayer("torch");
     if (layer < 0) {
         std::cerr << "[BlockModel] 未找到 torch 纹理层，火把将退回层 0" << std::endl;
         layer = 0;

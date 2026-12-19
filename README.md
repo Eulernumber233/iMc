@@ -1,4 +1,4 @@
-# iMc - 基于 OpenGL 的体素渲染引擎
+﻿# iMc - 基于 OpenGL 的体素渲染引擎
 
 ## 简介
 
@@ -202,26 +202,32 @@ iMc.exe --winpos 100 100              # 指定窗口初始位置
 iMc/
 ├── src/                       # 源代码
 │   ├── iMc.cpp                # 程序入口（独显标志 + ENet 实现 + CliManager）
-│   ├── CliManager.h/.cpp      # 会话/菜单管理、窗口创建、持久 GL 上下文
+│   ├── CliManager.h/.cpp      # 会话/菜单/窗口管理；GL 上下文由 render/gl 创建
 │   ├── World.h/.cpp           # 顶层世界：主循环、子系统编排、输入分发
 │   ├── Player.h/.cpp          # 玩家：相机、物理、移动、交互、物品栏、光标携带栈
 │   ├── Camera.h/.cpp          # 摄像机
-│   ├── core.h / Data.h        # 全局常量 / 顶点等数据
+│   ├── core.h / Data.h        # 无 GL 依赖的基础公共头 / 全局常量与顶点数据
+│   ├── Handles.h              # API 中立资源句柄（TextureHandle 等）
 │   ├── RuntimeConfig.h/.cpp   # 运行时配置（读 runtime_config.json）
-│   ├── Shader.h/.cpp          # GLSL 着色器加载 + Program Binary 缓存
-│   ├── TextureMgr.h/.cpp      # 纹理 / 纹理数组加载
-│   ├── chunk/                 # 区块系统（ChunkManager / Chunk / Section / Arena / WorkerPool / BlockType）
-│   │   └── light/             # 体素光照（LightSource / LightCache / LightPropagation，CPU 侧）
-│   ├── render/                # 延迟渲染管线（RenderSystem / VirtualShadowMap / BlockOutlineRenderer）
-│   │   └── particle/          # 粒子系统（GPU / ECS）
+│   ├── chunk/                 # CPU 区块系统（ChunkManager / Chunk / Section / WorkerPool / BlockType）
+│   │   └── light/             # 体素光照 CPU 数据/算法（LightSource / LightCache / LightPropagation）
+│   ├── render/                # 渲染层：唯一允许出现 OpenGL API 的目录
+│   │   ├── RenderSystem.h/.cpp / VirtualShadowMap / BlockOutlineRenderer / ShadowConfig
+│   │   ├── gl/                # GL 后端：GLContext / Shader / TextureMgr / BakedGpuMesh
+│   │   ├── chunk/             # ChunkRenderer（GPU arena/上传/剔除/SSBO）+ ChunkArena
+│   │   ├── ui/                # UIRenderer（遍历 src/UI 数据层绘制）
+│   │   ├── item/              # ItemModel / BlockItemModel（GPU 模型）
+│   │   ├── model/             # Model / Mesh / PlayerModelRenderer（GPU 模型渲染）
+│   │   ├── particle/          # 粒子系统（GPU / ECS）
+│   │   └── debug/             # TestLights（测试灯光实体，受 IMC_TEST_HARNESS 控制）
 │   ├── net/                   # 局域网联机（NetManager / Transport / Message / ChunkSync / Player / Object）
 │   ├── save/                  # 世界存档（ChunkSaveManager / RegionFile）
 │   ├── generate/              # 地形生成（Noise / TerrainGenerator）
 │   ├── collision/             # 碰撞检测（AABB / Ray / PhysicsConstants）
-│   ├── model/                 # 模型与玩家动画（Model / PlayerModel / PlayerAnimator / SkinManager）
-│   ├── item/                  # 物品系统（Item / ItemDefinition / ItemStack / ItemRegistry / ItemFactory / ItemModel / BlockItemModel / HeldDisplayRegistry / DroppedItem*）
-│   ├── UI/                    # UI（UIManager / UIHotbar / UIInventory / UISlot / UINumber）
-│   └── debug/                 # 调试/测试（DebugUI / Profiler / HotReload / TestHarness / AutomationServer / RenderDocCapture / TestLights / TestHarnessConfig.h）
+│   ├── model/                 # CPU 模型/动画（PlayerModel / PlayerAnimator / SkinManager / PlayerHandConfig）
+│   ├── item/                  # 物品数据与逻辑（Item / ItemDefinition / ItemStack / ItemRegistry / ItemFactory / HeldDisplayRegistry / DroppedItem*）
+│   ├── UI/                    # UI 数据/布局/交互（UIManager / UIHotbar / UIInventory / UISlot / UINumber，无 GL）
+│   └── debug/                 # 调试/测试数据与工具（DebugUI / Profiler / HotReload / TestHarness / AutomationServer / RenderDocCapture / TestHarnessConfig.h）
 ├── third_party/               # 第三方库（jsoncpp / enet / lz4 / entt / imgui / stb / renderdoc；后续 Vulkan 库）
 ├── scripts/                   # 联机测试脚本（test_*.bat）
 ├── shader/                    # GLSL 着色器（g_buffer / hbao / shadow / deferred_lighting / item / block_item / …）

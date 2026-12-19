@@ -1,5 +1,7 @@
 ﻿#pragma once
 #include "Mesh.h"
+#include <assimp/scene.h>
+#include <assimp/material.h>
 #include <string>
 
 unsigned int TextureFromFile(const char* path

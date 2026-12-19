@@ -1,6 +1,7 @@
 ﻿#pragma once
-#include "../core.h"
-#include "../chunk/BlockType.h"
+#include "../../core.h"
+#include "../gl/GLCommon.h"
+#include "../../chunk/BlockType.h"
 #include <unordered_map>
 #include <memory>
 

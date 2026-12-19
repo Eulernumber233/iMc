@@ -36,51 +36,16 @@ ChunkManager::ChunkManager(uint64_t seed)
 
 ChunkManager::~ChunkManager() {
     m_workerPool.stop();
-
     m_loadedChunks.clear();
     m_blockReady.clear();
     m_pendingBlockData.clear();
     m_pendingMeshResults.clear();
     m_activeChunks.clear();
-    m_sectionSlots.clear();
-    m_drawCommands.clear();
     m_inFlight.clear();
     m_meshInFlight.clear();
-
-    if (m_indirectBuffer) {
-        glDeleteBuffers(1, &m_indirectBuffer);
-        m_indirectBuffer = 0;
-    }
-    if (m_sectionBaseSSBO) {
-        glDeleteBuffers(1, &m_sectionBaseSSBO);
-        m_sectionBaseSSBO = 0;
-    }
-    if (m_lightSSBO) {
-        glDeleteBuffers(1, &m_lightSSBO);
-        m_lightSSBO = 0;
-    }
-    if (m_sectionMapSSBO) {
-        glDeleteBuffers(1, &m_sectionMapSSBO);
-        m_sectionMapSSBO = 0;
-    }
-    if (m_cullParamsUBO) {
-        glDeleteBuffers(1, &m_cullParamsUBO);
-        m_cullParamsUBO = 0;
-    }
-#ifdef IMC_BAKED_SECTION_MESH
-    if (m_bakedUploadVAO) {
-        glDeleteVertexArrays(1, &m_bakedUploadVAO);
-        m_bakedUploadVAO = 0;
-    }
-#endif
     m_lightCaches.clear();
-    m_lightSlotMap.clear();
-    m_lightFreeSlots.clear();
     m_dirtyLightSections.clear();
-    m_lightNextSlot = 0;
-    m_lightSSBOSize = 0;
-    m_sectionMapSSBOSize = 0;
-    m_arena.shutdown();
+    m_releasedSectionKeys.clear();
 }
 
 SectionKey ChunkManager::makeSectionKey(int chunkX, int chunkZ, int sectionY) {
@@ -92,7 +57,6 @@ SectionKey ChunkManager::makeSectionKey(int chunkX, int chunkZ, int sectionY) {
 
 void ChunkManager::initialize(int renderRadius, const glm::vec3& cameraPos) {
     m_renderRadius = renderRadius;
-    m_maxUploadsPerFrame = RuntimeConfig::get().maxUploadsPerFrame;
     m_maxInflightRequests = RuntimeConfig::get().maxInflightRequests;
     m_autoSaveIntervalSec = RuntimeConfig::get().autoSaveIntervalSec;
     m_retainMargin = RuntimeConfig::get().retainMarginChunks;
@@ -102,13 +66,6 @@ void ChunkManager::initialize(int renderRadius, const glm::vec3& cameraPos) {
         (int)std::floor(cameraPos.z / Chunk::DEPTH)
     );
 
-#ifndef IMC_BAKED_SECTION_MESH
-    // 烘焙路径不经过 arena（每 section 自有 VBO/EBO），不预分配这块显存。
-    const uint32_t initialInstances = std::max<uint32_t>(1u << 16,
-        (uint32_t)((2 * renderRadius + 1) * (2 * renderRadius + 1) * 1024));
-    m_arena.initialize(initialInstances);
-#endif
-
     // 预分配 hash map 容量，防止 rehash 导致 BlockReadyEntry 地址变化
     // （MeshBuildInput 持有指向 BlockReadyEntry::blocks 的原始指针）
     int maxChunks = (2 * (m_renderRadius + m_retainMargin) + 1);
@@ -117,28 +74,6 @@ void ChunkManager::initialize(int renderRadius, const glm::vec3& cameraPos) {
     m_blockReady.reserve(maxChunks);
     m_inFlight.reserve(maxChunks);
     m_meshInFlight.reserve(maxChunks);
-    m_sectionSlots.reserve(maxChunks * Chunk::SECTION_COUNT);
-
-    glGenBuffers(1, &m_indirectBuffer);
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, m_indirectBuffer);
-    m_indirectBufferCapacityBytes = sizeof(DrawElementsIndirectCommand) * 256;
-    glBufferData(GL_DRAW_INDIRECT_BUFFER, m_indirectBufferCapacityBytes, nullptr, GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
-
-    glGenBuffers(1, &m_sectionBaseSSBO);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_sectionBaseSSBO);
-    m_sectionBaseCapacityBytes = sizeof(glm::vec4) * 256;
-    glBufferData(GL_SHADER_STORAGE_BUFFER, m_sectionBaseCapacityBytes, nullptr, GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
-#ifdef IMC_BAKED_SECTION_MESH
-    // 烘焙路径：上传 EBO 时需要一个 VAO（core profile 下 VAO 0 不能绑定 EBO）。
-    glGenVertexArrays(1, &m_bakedUploadVAO);
-#endif
-
-    // 初始化光照缓存 GPU 资源
-    // 光照 SSBO 延迟初始化（首次 upload 时创建）
-
     int n = RuntimeConfig::get().workerThreads;
     if (n <= 0) {
         int hw = (int)std::thread::hardware_concurrency();
@@ -185,7 +120,6 @@ void ChunkManager::update(std::shared_ptr<Camera> camera) {
         requestMissingChunks();
     }
 
-    rebuildDrawCommands();
 
     if (m_saveManager) {
         double now = glfwGetTime();
@@ -316,12 +250,8 @@ void ChunkManager::printStats() const {
     std::cout << "Block-Ready: " << getBlockReadyCount() << std::endl;
     std::cout << "Mesh In-Flight: " << getMeshInFlightCount() << std::endl;
     std::cout << "Active Chunks: " << getActiveChunkCount() << std::endl;
-    std::cout << "Visible Instances: " << m_visibleInstanceCount << std::endl;
     std::cout << "InFlight: " << m_inFlight.size()
         << " / WorkerPending: " << m_workerPool.pendingCount() << std::endl;
-    std::cout << "Arena: " << m_arena.getInUse() << " / " << m_arena.getCapacity()
-        << " | freeBlocks=" << m_arena.getFreeBlockCount()
-        << " largestFree=" << m_arena.getLargestFreeBlock() << std::endl;
     std::cout << "===========================" << std::endl;
 }
 
@@ -364,7 +294,7 @@ bool ChunkManager::isDataRelevant(const glm::ivec2& chunkPos, int margin) const 
 
 void ChunkManager::updateActiveChunks(const glm::vec3& cameraPos) {
     m_activeChunks.clear();
-    m_drawListDirty = true;  // active 集合变化 → draw list 需重建
+    ++m_activeSetVersion;
 
     for (int dx = -m_renderRadius; dx <= m_renderRadius; ++dx) {
         for (int dz = -m_renderRadius; dz <= m_renderRadius; ++dz) {
@@ -390,114 +320,7 @@ void ChunkManager::updateActiveChunks(const glm::vec3& cameraPos) {
         requestMissingChunks();
     }
     
-    // 重新检查 m_loadedChunks 中的 chunk，踢出超出卸载半径的 GPU slot
-    evictFarChunkSlots();
 }
-
-void ChunkManager::evictFarChunkSlots() {
-    PROFILE_SCOPE("evictFarChunkSlots");
-    for (auto& kv : m_loadedChunks) {
-        Chunk* chunk = kv.second.get();
-        if (!chunk) continue;
-        glm::ivec2 cp = chunk->getPosition();
-        if (isWithinEvictRadius(cp, m_currentCenterChunk)) continue;
-
-#ifdef IMC_BAKED_SECTION_MESH
-        // 烘焙模式没有 arena slot，驱逐对象是 section 自己的 VBO/EBO。
-        // CPU 顶点流保留，重入渲染半径时由 uploadPass 重新上传。
-        for (int sy = 0; sy < Chunk::SECTION_COUNT; ++sy) {
-            Section& sec = chunk->getSection(sy);
-            if (!sec.bakedGpu().valid()) continue;
-            sec.releaseBakedGpu();
-            sec.notifyGpuSlotReleased();  // 内部置 m_dirty，重入界时重新上传
-            chunk->markSectionDirty(sy);
-            m_drawListDirty = true;
-#if IMC_SHADOW_VSM
-            addShadowGeometryChange(cp.x, sy, cp.y);
-#endif
-        }
-#else
-        for (int sy = 0; sy < Chunk::SECTION_COUNT; ++sy) {
-            Section& sec = chunk->getSection(sy);
-            ChunkArena::Slot slot = sec.getGpuSlot();
-            if (!slot.valid()) continue;
-            m_arena.free(slot);
-            SectionKey key = makeSectionKey(cp.x, cp.y, sy);
-            m_sectionSlots.erase(key);
-            sec.notifyGpuSlotReleased();  // 内部置 m_dirty，重入界时强制全量重传
-            chunk->markSectionDirty(sy);  // 同步脏掩码，重入 active 时 uploadPass 才会重传
-            m_drawListDirty = true;  // 该 section 不再有 GPU slot → draw list 需重建
-#if IMC_SHADOW_VSM
-            addShadowGeometryChange(cp.x, sy, cp.y);
-#endif
-        }
-#endif
-    }
-}
-
-#if IMC_SHADOW_VSM
-// VSM caster 集合：所有 loaded chunk 中 GPU 网格有效的 section，**与相机视锥无关**。
-// 这样相机旋转不会改变 caster 集合，跨帧页缓存才不会被"新进入视锥的高塔"破坏。
-void ChunkManager::collectShadowCasterSections(std::vector<ShadowCasterSection>& out) const {
-    out.clear();
-    // active 集合按距离选择、与相机朝向无关：转头不会改变 caster 集合。
-    // active 半径（renderRadius×16m）大于 VSM 最外层阴影距离，边缘 caster 足够。
-    for (Chunk* chunk : m_activeChunks) {
-        if (!chunk || !chunk->isMeshReady()) continue;
-
-        const glm::ivec2 cp = chunk->getPosition();
-        uint32_t mask = chunk->getNonEmptyMask();
-        while (mask) {
-            const int sy = lowestBitIndex(mask);
-            mask &= mask - 1u;
-            Section& sec = chunk->getSection(sy);
-
-            ShadowCasterSection c;
-            c.origin = glm::vec3(
-                (float)(cp.x * Section::WIDTH),
-                (float)(sy * Section::HEIGHT),
-                (float)(cp.y * Section::DEPTH));// TODO 精度 后续解决，暂不做讨论
-#ifdef IMC_BAKED_SECTION_MESH
-            if (!sec.bakedGpu().valid()) continue;
-            c.count = sec.bakedGpu().indexCount;
-            c.section = &sec;
-#else
-            const ChunkArena::Slot& slot = sec.getGpuSlot();
-            if (!slot.valid() || slot.count == 0) continue;
-            c.count = slot.count;
-            c.baseInstance = slot.offset;
-#endif
-            out.push_back(c);
-        }
-    }
-}
-
-void ChunkManager::consumeShadowGeometryChanges(std::vector<ShadowGeometryChange>& out,
-                                                bool& fullInvalidate) const {
-    out.swap(m_shadowGeometryChanges);
-    m_shadowGeometryChanges.clear();
-    fullInvalidate = m_shadowFullInvalidate;
-    m_shadowFullInvalidate = false;
-}
-
-void ChunkManager::addShadowGeometryChange(int chunkX, int sectionY, int chunkZ) {
-    // 启动/传送时可能一次产生大量变更：超过阈值直接整层失效，避免列表膨胀。
-    if (m_shadowGeometryChanges.size() >= 512) {
-        m_shadowFullInvalidate = true;
-        m_shadowGeometryChanges.clear();
-        return;
-    }
-    ShadowGeometryChange c;
-    c.min = glm::vec3(
-        (float)(chunkX * Section::WIDTH),
-        (float)(sectionY * Section::HEIGHT),
-        (float)(chunkZ * Section::DEPTH));
-    c.max = c.min + glm::vec3((float)Section::WIDTH,
-                              (float)Section::HEIGHT,
-                              (float)Section::DEPTH);
-    m_shadowGeometryChanges.push_back(c);
-}
-#endif
 
 // ============================================================================
 // Task 1 投递：requestMissingChunks / requestChunkLoad / forceChunkLoad / importChunkData
@@ -864,7 +687,7 @@ void ChunkManager::loadMeshResult(ChunkBuildResult& result) {
     // 在活跃半径内 → 加入 active 列表
     if (isWithinActiveRadius(pos, m_currentCenterChunk)) {
         m_activeChunks.push_back(raw);
-        m_drawListDirty = true;  // 新 chunk 进入 active → draw list 需重建
+        ++m_activeSetVersion;
     }
 
     // 新 loaded chunk 出现 → 重新检查周围 BLOCK_READY chunk 是否可投递 Task 2
@@ -919,492 +742,29 @@ void ChunkManager::linkNeighbors(Chunk* newChunk) {
     }
 }
 
-// ============================================================================
-// 渲染指令构建 & GPU 上传
-// ============================================================================
-
-void ChunkManager::releaseSectionSlot(SectionKey key) {
-    auto it = m_sectionSlots.find(key);
-    if (it == m_sectionSlots.end()) return;
-    m_arena.free(it->second);
-    m_sectionSlots.erase(it);
-}
-
-void ChunkManager::uploadSection(int chunkX, int chunkZ, int sectionY,
-    Section& section, int& uploadBudget) {
-    if (uploadBudget <= 0) return;
-
-#ifdef IMC_BAKED_SECTION_MESH
-    // ── 烘焙路径 ──────────────────────────────────────────────────────
-    // 与 GPU arena / 实例数据完全无关：
-    //   1) CPU 顶点流过期的（玩家改过方块）先用当前方块数据整 section 重建；
-    //   2) 把整条顶点/索引流上传到该 section 自己的 VBO/EBO。
-    if (section.isBakedDirty()) {
-        rebuildBakedForSection(chunkX, chunkZ, sectionY, section);
-    }
-    uploadBakedMesh(section);
-    section.clearDirty();
-    --uploadBudget;
-#if IMC_SHADOW_VSM
-    addShadowGeometryChange(chunkX, sectionY, chunkZ);
-#endif
-    return;
-#else
-    SectionKey key = makeSectionKey(chunkX, chunkZ, sectionY);
-    const auto& data = section.getInstanceData();
-    const auto& dirtyIdx = section.getDirtyIndices();
-
-    ChunkArena::Slot oldSlot = section.getGpuSlot();
-
-    bool canIncremental =
-        oldSlot.valid()
-        && !section.fullRebuildPending()
-        && !dirtyIdx.empty()
-        && (uint32_t)data.size() <= oldSlot.capacity;
-
-    if (canIncremental) {
-        ChunkArena::Slot s = oldSlot;
-        m_arena.patch(s, data.data(),
-            dirtyIdx.data(), (uint32_t)dirtyIdx.size(),
-            (uint32_t)data.size());
-        m_sectionSlots[key] = s;
-        section.setGpuSlot(s);
-    }
-    else {
-        ChunkArena::Slot newSlot = m_arena.reupload(oldSlot,
-            data.empty() ? nullptr : data.data(),
-            (uint32_t)data.size());
-
-        if (data.empty()) {
-            if (oldSlot.valid()) m_sectionSlots.erase(key);
-            section.setGpuSlot(ChunkArena::Slot{});
-        }
-        else if (newSlot.valid()) {
-            m_sectionSlots[key] = newSlot;
-            section.setGpuSlot(newSlot);
-        }
-    }
-
-    section.clearDirty();
-    --uploadBudget;
-#if IMC_SHADOW_VSM
-    addShadowGeometryChange(chunkX, sectionY, chunkZ);
-#endif
-#endif
-}
-
 #ifdef IMC_BAKED_SECTION_MESH
 void ChunkManager::rebuildBakedForSection(int chunkX, int chunkZ, int sectionY,
                                           Section& section) {
-    // 上下 section：同一 chunk 内的相邻 section（可空 → 世界边界）。
     const BlockBox* above = nullptr;
     const BlockBox* below = nullptr;
     if (Chunk* chunk = getChunk(chunkX, chunkZ)) {
         if (sectionY + 1 < Chunk::SECTION_COUNT) above = chunk->getSectionBox(sectionY + 1).get();
         if (sectionY > 0)                         below = chunk->getSectionBox(sectionY - 1).get();
     }
-
-    // 4 个横向邻居：优先 loaded，其次 block-ready（渲染半径外的预载数据），
-    // 都没有就按世界边界（空气）处理。ChunkBoxes 持有 shared_ptr，保证重建期间
-    // 邻居 box 不被释放。
     ChunkBoxes bxPosX, bxNegX, bxPosZ, bxNegZ;
     const bool okPosX = getChunkBoxes({ chunkX + 1, chunkZ }, bxPosX);
     const bool okNegX = getChunkBoxes({ chunkX - 1, chunkZ }, bxNegX);
     const bool okPosZ = getChunkBoxes({ chunkX, chunkZ + 1 }, bxPosZ);
     const bool okNegZ = getChunkBoxes({ chunkX, chunkZ - 1 }, bxNegZ);
-
     const BlockBox* nb[4] = {
         okPosX ? bxPosX[sectionY].get() : nullptr,
         okNegX ? bxNegX[sectionY].get() : nullptr,
         okPosZ ? bxPosZ[sectionY].get() : nullptr,
         okNegZ ? bxNegZ[sectionY].get() : nullptr,
     };
-
     section.rebuildBakedMeshFromBlocks(above, below, nb);
 }
-
-void ChunkManager::uploadBakedMesh(Section& section) {
-    const auto& verts = section.getBakedVertices();
-    const auto& indices = section.getBakedIndices();
-    BakedGpuMesh& gpu = section.bakedGpu();
-
-    if (verts.empty() || indices.empty()) {
-        gpu.release();
-        return;
-    }
-
-    // EBO 绑定属于 VAO 状态，core profile 下必须先绑一个 VAO。
-    glBindVertexArray(m_bakedUploadVAO);
-
-    if (gpu.vbo == 0) glGenBuffers(1, &gpu.vbo);
-    if (gpu.ebo == 0) glGenBuffers(1, &gpu.ebo);
-
-    glBindBuffer(GL_ARRAY_BUFFER, gpu.vbo);
-    glBufferData(GL_ARRAY_BUFFER,
-                 (GLsizeiptr)(verts.size() * sizeof(BakedVertex)),
-                 verts.data(), GL_DYNAMIC_DRAW);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gpu.ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-                 (GLsizeiptr)(indices.size() * sizeof(uint32_t)),
-                 indices.data(), GL_DYNAMIC_DRAW);
-
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindVertexArray(0);
-
-    gpu.indexCount = (uint32_t)indices.size();
-
-#if IMC_SHADOW_VSM
-    // 新的 caster 网格刚到位：它覆盖的 VSM 页可能已用「缺这个 caster」的集合渲染过，
-    // 且页缓存会把它当作 valid 一直复用。必须标脏，否则阴影会永久缺失。
-    addShadowGeometryChange(section.getChunkX(), section.getSectionY(), section.getChunkZ());
 #endif
-}
-#endif // IMC_BAKED_SECTION_MESH
-
-void ChunkManager::rebuildDrawCommands() {
-    PROFILE_SCOPE("rebuildDrawCommands");
-
-    int uploadBudget = m_maxUploadsPerFrame;
-    int uploadedCount = 0;
-
-    {
-        PROFILE_SCOPE("rdc.uploadPass");
-        // 只遍历 active chunk（渲染半径内、会被实际绘制的）
-        // 用 chunk 的脏掩码（getDirtySectionMask）跳过整块干净 chunk，
-        // 稳态零脏时本 pass 每个 chunk 只做一次位运算判 0，整体接近 0 开销。
-        // 非 active 的脏 section 不会被绘制，dirty 标记+掩码位都保留，待 chunk 进入
-        for (Chunk* chunk : m_activeChunks) {
-            uint32_t dirtyMask = chunk->getDirtySectionMask();
-            if (dirtyMask == 0) continue;          // 整块干净 → 一次位运算跳过
-            if (!chunk->isMeshReady()) continue;
-            glm::ivec2 cp = chunk->getPosition();
-#ifdef IMC_BAKED_SECTION_MESH
-            bool nonEmptyMaskStale = false;
-#endif
-            while (dirtyMask) {
-                int sy = lowestBitIndex(dirtyMask);
-                dirtyMask &= dirtyMask - 1u;
-                Section& s = chunk->getSection(sy);
-                if (!s.isDirty()) {                 // 掩码是保守超集，实际已干净 → 清位
-                    chunk->clearSectionDirtyBit(sy);
-                    continue;
-                }
-                int before = uploadBudget;
-                uploadSection(cp.x, cp.y, sy, s, uploadBudget);
-                if (before != uploadBudget) {
-                    ++uploadedCount;
-                    chunk->clearSectionDirtyBit(sy);  // 上传成功 → 清掩码位
-#ifdef IMC_BAKED_SECTION_MESH
-                    // 烘焙模式 isEmpty() 看的是重建后的顶点流，掩码要在这之后刷新
-                    nonEmptyMaskStale = true;
-#endif
-                }
-                if (uploadBudget <= 0) break;
-            }
-#ifdef IMC_BAKED_SECTION_MESH
-            if (nonEmptyMaskStale) chunk->refreshNonEmptyMask();
-#endif
-            if (uploadBudget <= 0) break;
-        }
-    }
-    Profiler::addCounter("rdc.uploadCount", uploadedCount);
-
-    // 有 section 上传 → 可见 slot 的 count/offset 可能变了，draw list 需重建。
-    if (uploadedCount > 0) m_drawListDirty = true;
-
-    //
-    // CPU 剔除路径（原始实现）
-    // 烘焙路径也走这里：GPU 剔除只改写 indirect 命令的 instanceCount，
-    // 而烘焙绘制需要 CPU 端可遍历的 section 列表。
-#ifdef IMC_BAKED_SECTION_MESH
-    if (true) {
-#else
-    if (!kUseGpuFrustumCulling) {
-#endif
-        // draw command 缓存：相机未移动（visGeneration 不变）且可见集合未变（!dirty）时，
-        // m_drawCommands / m_sectionBases / GPU buffer 与上一帧完全相同，直接复用。
-        if (!m_drawListDirty && m_visGeneration == m_lastBuiltVisGeneration) {
-            Profiler::addCounter("rdc.drawCmdCount", (int64_t)m_drawCommands.size());
-            Profiler::addCounter("rdc.visibleInstances", (int64_t)m_visibleInstanceCount);
-            Profiler::addCounter("rdc.rebuildSkipped", 1);
-            return;
-        }
-        Profiler::addCounter("rdc.rebuildSkipped", 0);
-
-        m_drawCommands.clear();
-        m_sectionBases.clear();
-#ifdef IMC_BAKED_SECTION_MESH
-        m_visibleSections.clear();
-#endif
-        m_visibleInstanceCount = 0;
-
-        {
-            PROFILE_SCOPE("rdc.cullPass");
-            const auto& cfg = RuntimeConfig::get();
-            const bool detailed = cfg.profileDetailed;
-            const Camera* cam = m_camera.get();
-            int cameraSectionY = (int)(cam->Position.y / Section::HEIGHT);
-            int maxDownSections = cfg.verticalCullRatio > 0.0f
-                ? (int)(m_renderRadius * cfg.verticalCullRatio)
-                : 0;
-
-            std::array<glm::vec4, 6> frustumPlanes;
-            const std::array<glm::vec4, 6>* pPlanes = nullptr;
-            if (cam->FrustumCullingEnabled) {
-                frustumPlanes = cam->GetFrustumPlanes();
-                pPlanes = &frustumPlanes;
-            }
-
-            int chunkTotal = 0, chunkCoarseCull = 0;
-            int64_t coarseVisUs = 0, getMaskUs = 0, emitCmdUs = 0;
-
-            for (Chunk* chunk : m_activeChunks) {
-                if (!chunk->isMeshReady()) continue;
-                ++chunkTotal;
-
-                // 细分计时仅在 detailed 时调 steady_clock::now()（否则每 chunk 4 次时钟读是纯开销）
-                std::chrono::steady_clock::time_point t0, t1, t2, t3;
-                if (detailed) t0 = std::chrono::steady_clock::now();
-                bool visible = chunk->isChunkPotentiallyVisible(cam);
-                if (detailed) {
-                    t1 = std::chrono::steady_clock::now();
-                    coarseVisUs += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-                }
-                if (!visible) { ++chunkCoarseCull; continue; }
-
-                uint32_t mask = chunk->getVisibleSectionMask(cam, cameraSectionY, maxDownSections, pPlanes, detailed);
-                if (detailed) {
-                    t2 = std::chrono::steady_clock::now();
-                    getMaskUs += std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count();
-                }
-
-                while (mask) {
-                    int sy = lowestBitIndex(mask);
-                    mask &= mask - 1u;
-
-                    Section& section = chunk->getSection(sy);
-#ifdef IMC_BAKED_SECTION_MESH
-                    // 烘焙路径的绘制单位：一个可见 section 一条 glDrawElements。
-                    // 不看 arena slot —— 烘焙模式根本不做 arena 分配。
-                    if (!section.bakedGpu().valid()) continue;
-                    m_visibleSections.push_back(&section);
-                    m_visibleInstanceCount += (int)section.bakedGpu().indexCount;
-#else
-                    const ChunkArena::Slot& slot = section.getGpuSlot();
-                    if (!slot.valid() || slot.count == 0) continue;
-
-                    DrawElementsIndirectCommand cmd{};
-                    cmd.count = 6;
-                    cmd.instanceCount = slot.count;
-                    cmd.firstIndex = 0;
-                    cmd.baseVertex = 0;
-                    cmd.baseInstance = slot.offset;
-                    m_drawCommands.push_back(cmd);
-
-                    glm::ivec2 cp = chunk->getPosition();
-                    m_sectionBases.emplace_back(
-                        float(cp.x * Chunk::WIDTH),
-                        float(sy * Section::HEIGHT),
-                        float(cp.y * Chunk::DEPTH),
-                        0.0f);
-
-                    m_visibleInstanceCount += slot.count;
-#endif
-                }
-                if (detailed) {
-                    t3 = std::chrono::steady_clock::now();
-                    emitCmdUs += std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count();
-                }
-            }
-
-            if (detailed) {
-                Profiler::addSample("rdc.cull.coarseVis", "rdc.cullPass", coarseVisUs);
-                Profiler::addSample("rdc.cull.getMask", "rdc.cullPass", getMaskUs);
-                Profiler::addSample("rdc.cull.emitCmd", "rdc.cullPass", emitCmdUs);
-                Profiler::addCounter("rdc.chunkTotal", chunkTotal);
-                Profiler::addCounter("rdc.chunkCoarseCull", chunkCoarseCull);
-            }
-        }
-
-        Profiler::addCounter("rdc.drawCmdCount", (int64_t)m_drawCommands.size());
-        Profiler::addCounter("rdc.visibleInstances", (int64_t)m_visibleInstanceCount);
-
-        {
-            PROFILE_SCOPE("rdc.syncGpuBuffers");
-            syncIndirectBuffer();
-            syncSectionBaseSSBO();
-        }
-
-        m_lastBuiltVisGeneration = m_visGeneration;
-        m_drawListDirty = false;
-        return;
-    }
-
-    //
-    // GPU 剔除路径
-    // chunk 级粗剔（isChunkPotentiallyVisible）在 CPU 侧做，per-section 细剔
-    // 留给 compute shader。全量模板在相机移动或 section 变动时均重建。
-    // 静止帧（相机未动 + 无 mesh 变动）全跳过。
-    bool cameraMoved = (m_visGeneration != m_lastBuiltVisGeneration);
-    bool needRebuild = m_drawListDirty || cameraMoved;
-
-    if (needRebuild) {
-        PROFILE_SCOPE("rdc.rebuildFull");
-        rebuildFullDrawList();
-        {
-            PROFILE_SCOPE("rdc.syncGpuBuffers");
-            syncIndirectBuffer();
-            syncSectionBaseSSBO();
-        }
-    } else {
-        Profiler::addCounter("rdc.drawCmdCount", (int64_t)m_drawCommands.size());
-        Profiler::addCounter("rdc.visibleInstances", (int64_t)m_visibleInstanceCount);
-        Profiler::addCounter("rdc.rebuildSkipped", 1);
-        return;
-    }
-    Profiler::addCounter("rdc.rebuildSkipped", 0);
-
-    if (!m_drawCommands.empty()) {
-        PROFILE_SCOPE("rdc.gpuCull");
-        dispatchGpuCull();
-    }
-
-    Profiler::addCounter("rdc.drawCmdCount", (int64_t)m_drawCommands.size());
-    Profiler::addCounter("rdc.visibleInstances", (int64_t)m_visibleInstanceCount);
-
-    m_lastBuiltVisGeneration = m_visGeneration;
-    m_drawListDirty = false;
-}
-
-void ChunkManager::rebuildFullDrawList() {
-    PROFILE_SCOPE("rebuildFullDrawList");
-
-    m_drawCommands.clear();
-    m_sectionBases.clear();
-    m_visibleInstanceCount = 0;
-
-    // 遍历所有活跃 chunk：chunk 级做视锥 + 距离粗剔（isChunkPotentiallyVisible，
-    // 结果按 visGeneration 缓存，极便宜），per-section 细剔留给 compute shader。
-    const Camera* cam = m_camera.get();
-
-    for (Chunk* chunk : m_activeChunks) {
-        if (!chunk->isMeshReady()) continue;
-        if (cam && !chunk->isChunkPotentiallyVisible(cam)) continue;
-
-        uint32_t mask = chunk->getNonEmptyMask();
-        while (mask) {
-            int sy = lowestBitIndex(mask);
-            mask &= mask - 1u;
-
-            const ChunkArena::Slot& slot = chunk->getSection(sy).getGpuSlot();
-            if (!slot.valid() || slot.count == 0) continue;
-
-            DrawElementsIndirectCommand cmd{};
-            cmd.count = 6;
-            cmd.instanceCount = slot.count;
-            cmd.firstIndex = 0;
-            cmd.baseVertex = 0;
-            cmd.baseInstance = slot.offset;
-            m_drawCommands.push_back(cmd);
-
-            glm::ivec2 cp = chunk->getPosition();
-            // 把原始 instanceCount 的 uint32 位模式存进 float（floatBitsToUint 在 shader 端还原）
-            float countBits;
-            uint32_t countVal = slot.count;
-            std::memcpy(&countBits, &countVal, sizeof(float));
-            m_sectionBases.emplace_back(
-                float(cp.x * Chunk::WIDTH),
-                float(sy * Section::HEIGHT),
-                float(cp.y * Chunk::DEPTH),
-                countBits);   // .w = instanceCount 的 uint 位模式（compute shader 用 floatBitsToUint 还原）
-
-            m_visibleInstanceCount += slot.count;
-        }
-    }
-}
-
-void ChunkManager::dispatchGpuCull() {
-    const Camera* cam = m_camera.get();
-    if (!cam) return;
-
-    const auto& cfg = RuntimeConfig::get();
-    const int numCommands = (int)m_drawCommands.size();
-
-    // 准备 UBO
-    if (m_cullParamsUBO == 0) {
-        glGenBuffers(1, &m_cullParamsUBO);
-        glBindBuffer(GL_UNIFORM_BUFFER, m_cullParamsUBO);
-        glBufferData(GL_UNIFORM_BUFFER, sizeof(GpuCullParams), nullptr, GL_DYNAMIC_DRAW);
-        glBindBuffer(GL_UNIFORM_BUFFER, 0);
-    }
-
-    // 构建剔除参数
-    GpuCullParams cullParams{};
-    if (cam->FrustumCullingEnabled) {
-        auto planes = cam->GetFrustumPlanes();
-        for (int i = 0; i < 6; ++i)
-            cullParams.frustumPlanes[i] = planes[i];
-    } else {
-        // 禁用视锥剔除：填充始终包含全空间的平面（normal=0 表示平面退化为无关）
-        for (int i = 0; i < 6; ++i)
-            cullParams.frustumPlanes[i] = glm::vec4(0.0f);
-    }
-    cullParams.cameraPosDist = glm::vec4(cam->Position, 300.0f); // w = maxRenderDistance
-
-    int cameraSectionY = (int)(cam->Position.y / Section::HEIGHT);
-    int maxDownSections = cfg.verticalCullRatio > 0.0f
-        ? (int)(m_renderRadius * cfg.verticalCullRatio)
-        : 0;
-    cullParams.cullSettings = glm::ivec4(maxDownSections, cameraSectionY, numCommands, 0);
-
-    // 上传 UBO
-    glBindBuffer(GL_UNIFORM_BUFFER, m_cullParamsUBO);
-    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(GpuCullParams), &cullParams);
-    glBindBuffer(GL_UNIFORM_BUFFER, 0);
-
-    // Dispatch compute shader
-    m_frustumCullShader.use();
-    // binding=0: sectionBases SSBO（与顶点着色器共用，只读）
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_sectionBaseSSBO);
-    // binding=1: indirect buffer（compute 写 instanceCount）
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_indirectBuffer);
-    // binding=2: cull params UBO
-    glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_cullParamsUBO);
-
-    GLuint numGroups = (GLuint)((numCommands + 63) / 64);
-    glDispatchCompute(numGroups, 1, 1);
-
-    // 生产者自保：全量解绑所有 binding，不假设下游会用什么
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, 0);
-    glBindBufferBase(GL_UNIFORM_BUFFER, 2, 0);
-    glUseProgram(0);
-}
-
-void ChunkManager::syncIndirectBuffer() {
-    if (!m_indirectBuffer || m_drawCommands.empty()) return;
-    GLsizeiptr needed = (GLsizeiptr)m_drawCommands.size() * sizeof(DrawElementsIndirectCommand);
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, m_indirectBuffer);
-    if (needed > m_indirectBufferCapacityBytes) {
-        m_indirectBufferCapacityBytes = needed * 2;
-        glBufferData(GL_DRAW_INDIRECT_BUFFER, m_indirectBufferCapacityBytes, nullptr, GL_DYNAMIC_DRAW);
-    }
-    glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, needed, m_drawCommands.data());
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
-}
-
-void ChunkManager::syncSectionBaseSSBO() {
-    if (!m_sectionBaseSSBO || m_sectionBases.empty()) return;
-    GLsizeiptr needed = (GLsizeiptr)m_sectionBases.size() * sizeof(glm::vec4);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_sectionBaseSSBO);
-    if (needed > m_sectionBaseCapacityBytes) {
-        m_sectionBaseCapacityBytes = needed * 2;
-        glBufferData(GL_SHADER_STORAGE_BUFFER, m_sectionBaseCapacityBytes, nullptr, GL_DYNAMIC_DRAW);
-    }
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, needed, m_sectionBases.data());
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-}
 
 // ============================================================================
 // 方块操作
@@ -1798,6 +1158,10 @@ void ChunkManager::unloadDistantChunks() {
             if (nb) nb->clearLightNeighborReady(Chunk::MOORE_REV[i]);
         }
 
+        // 通知渲染层释放该 chunk 各 section 的 GPU slot
+        for (int sy = 0; sy < Chunk::SECTION_COUNT; ++sy)
+            m_releasedSectionKeys.push_back(makeSectionKey(cp.x, cp.y, sy));
+
         // 移除光源注册 + 清理光照缓存
         unregisterChunkLightSources(cp);
         it->second->unload();
@@ -1838,10 +1202,7 @@ void ChunkManager::unloadDistantChunks() {
 
     if (removedAny) {
         m_needChunkScan = true;
-        m_drawListDirty = true;  // 有 chunk 卸载 → draw list 需重建（保险）
-#if IMC_SHADOW_VSM
-        m_shadowFullInvalidate = true;   // chunk 卸载：整层失效（罕见路径）
-#endif
+        ++m_activeSetVersion;
     }
 }
 
@@ -1851,157 +1212,6 @@ void ChunkManager::saveAllDirtyChunks() {
 }
 
 // ── 光源传播 ──────────────────────────────────────────────────────
-
-// ── 光照缓存辅助 ──────────────────────────────────────────────────
-
-const SectionLightCache* ChunkManager::getLightCache(uint64_t sectionKey) const {
-    auto it = m_lightCaches.find(sectionKey);
-    return (it != m_lightCaches.end()) ? &it->second : nullptr;
-}
-
-void ChunkManager::bindLightSSBOs() const {
-    if (m_lightSSBO) {
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_lightSSBO);
-    }
-    if (m_sectionMapSSBO) {
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, m_sectionMapSSBO);
-    }
-}
-
-void ChunkManager::uploadLightSSBOs(const glm::ivec3& camSecMin, const glm::ivec3& camSecMax) {
-    bool camChanged = (camSecMin != m_lightSecMin || camSecMax != m_lightSecMax);
-    if (camChanged) {
-        m_lightSectionMapDirty = true;
-        m_lightSecMin = camSecMin;
-        m_lightSecMax = camSecMax;
-    }
-
-    // 无脏 section 且查找表未变 → O(1) 快速返回（原先要 O(N) 全量扫描）
-    if (!m_lightSectionMapDirty && m_dirtyLightSections.empty()) return;
-
-    glm::ivec3 range = camSecMax - camSecMin + 1;
-    int totalSlots = range.x * range.y * range.z;
-
-    // ── 辅助：确保 SSBO 容量足够（按需增长，保留旧数据）──
-    auto ensureSSBOCapacity = [this](GLsizeiptr neededBytes) {
-        if (!m_lightSSBO) {
-            glGenBuffers(1, &m_lightSSBO);
-            GLsizeiptr initialSize = std::max(neededBytes,
-                (GLsizeiptr)(256 * (GLsizeiptr)SectionLightCache::BYTES));
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_lightSSBO);
-            glBufferData(GL_SHADER_STORAGE_BUFFER, initialSize, nullptr, GL_DYNAMIC_DRAW);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-            m_lightSSBOSize = initialSize;
-        }
-        if (m_lightSSBOSize < neededBytes) {
-            GLsizeiptr newSize = m_lightSSBOSize;
-            while (newSize < neededBytes) newSize *= 2;
-            GLuint newSSBO;
-            glGenBuffers(1, &newSSBO);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, newSSBO);
-            glBufferData(GL_SHADER_STORAGE_BUFFER, newSize, nullptr, GL_DYNAMIC_DRAW);
-            if (m_lightSSBOSize > 0) {
-                glBindBuffer(GL_COPY_READ_BUFFER, m_lightSSBO);
-                glBindBuffer(GL_COPY_WRITE_BUFFER, newSSBO);
-                glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
-                    0, 0, m_lightSSBOSize);
-                glBindBuffer(GL_COPY_READ_BUFFER, 0);
-                glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-                glDeleteBuffers(1, &m_lightSSBO);
-            }
-            m_lightSSBO = newSSBO;
-            m_lightSSBOSize = newSize;
-        }
-    };
-
-    // ── 辅助：为新 section 分配槽位（优先回收空闲槽位，free list 空时才增长）──
-    auto assignSlot = [&](uint64_t secKey) -> int {
-        auto it = m_lightSlotMap.find(secKey);
-        if (it != m_lightSlotMap.end()) return it->second;
-        int slot;
-        if (!m_lightFreeSlots.empty()) {
-            slot = m_lightFreeSlots.back();
-            m_lightFreeSlots.pop_back();
-        } else {
-            slot = m_lightNextSlot++;
-        }
-        m_lightSlotMap[secKey] = slot;
-        GLsizeiptr needed = (GLsizeiptr)(slot + 1) * SectionLightCache::BYTES;
-        ensureSSBOCapacity(needed);
-        return slot;
-    };
-
-    // ── 辅助：上传单个脏 section（无光则跳过；假设 SSBO 已绑定）──
-    auto uploadDirtySectionBound = [&](uint64_t secKey, SectionLightCache& cache) {
-        if (!cache.hasAnyLight()) return;
-        int slot = assignSlot(secKey);
-        GLintptr offset = (GLintptr)slot * SectionLightCache::BYTES;
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, offset,
-                         (GLsizeiptr)SectionLightCache::BYTES, cache.rawData());
-    };
-
-    if (m_lightSectionMapDirty) {
-        // ── 重建查找表（槽位按需追加，无全量重建）──
-        std::vector<int32_t> sectionMap(totalSlots, -1);
-
-        for (auto& [key, cache] : m_lightCaches) {
-            if (!cache.hasAnyLight()) continue;
-
-            int chunkX = int(int32_t((key >> 32) & 0xFFFFFFu));
-            int chunkZ = int(int32_t((key >> 8)  & 0xFFFFFFu));
-            int sectionY = int(key & 0xFFu);
-            if (chunkX & 0x800000) chunkX |= ~0xFFFFFF;
-            if (chunkZ & 0x800000) chunkZ |= ~0xFFFFFF;
-
-            glm::ivec3 rel = glm::ivec3(chunkX, sectionY, chunkZ) - camSecMin;
-            if (rel.x < 0 || rel.x >= range.x ||
-                rel.y < 0 || rel.y >= range.y ||
-                rel.z < 0 || rel.z >= range.z)
-                continue;
-
-            int slot = assignSlot(key);
-            int mapIdx = rel.x + rel.y * range.x + rel.z * range.x * range.y;
-            sectionMap[mapIdx] = slot * (int)SectionLightCache::CELLS;
-        }
-
-        // 上传查找表 SSBO
-        GLsizeiptr mapBytes = (GLsizeiptr)sectionMap.size() * sizeof(int32_t);
-        if (!m_sectionMapSSBO || m_sectionMapSSBOSize < mapBytes) {
-            if (!m_sectionMapSSBO) glGenBuffers(1, &m_sectionMapSSBO);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_sectionMapSSBO);
-            glBufferData(GL_SHADER_STORAGE_BUFFER, mapBytes, sectionMap.data(), GL_DYNAMIC_DRAW);
-            m_sectionMapSSBOSize = mapBytes;
-        } else {
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_sectionMapSSBO);
-            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, mapBytes, sectionMap.data());
-        }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
-        // 上传脏 section（仅遍历脏集合，不扫全量 m_lightCaches）
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_lightSSBO);
-        for (uint64_t secKey : m_dirtyLightSections) {
-            auto it = m_lightCaches.find(secKey);
-            if (it != m_lightCaches.end()) uploadDirtySectionBound(secKey, it->second);
-        }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        m_dirtyLightSections.clear();
-
-        m_lightSectionMapDirty = false;
-    } else {
-        // ── 查找表未变，仅增量上传脏 section ──
-        if (!m_dirtyLightSections.empty()) {
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_lightSSBO);
-            for (uint64_t secKey : m_dirtyLightSections) {
-                auto it = m_lightCaches.find(secKey);
-                if (it != m_lightCaches.end()) uploadDirtySectionBound(secKey, it->second);
-            }
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-            m_dirtyLightSections.clear();
-        }
-    }
-    // 光照槽位变化后必须重建 draw list（sectionLightOffsets 依赖最新槽位映射）
-    markDrawListDirty();
-}
 
 void ChunkManager::notifyLightChange(const glm::ivec3& worldPos,
                                      BlockType oldType, BlockType newType) {
@@ -2163,17 +1373,6 @@ void ChunkManager::updateLighting() {
         m_lightSectionMapDirty = true;
     }
 
-    // ── 上传脏光照缓存到 GPU ─────────────────────────────────────
-    int R = m_renderRadius;
-    auto camPos = m_lastVisCameraPos;
-    int camSecX = (int)std::floor(camPos.x / 16.0f);
-    int camSecY = glm::clamp((int)std::floor(camPos.y / 16.0f), 0, Chunk::SECTION_COUNT - 1);
-    int camSecZ = (int)std::floor(camPos.z / 16.0f);
-
-    glm::ivec3 secMin(camSecX - R, 0, camSecZ - R);
-    glm::ivec3 secMax(camSecX + R, Chunk::SECTION_COUNT - 1, camSecZ + R);
-
-    uploadLightSSBOs(secMin, secMax);
 }
 
 // ── 区块光照：扫描 chunk 内所有发光方块并触发光照传播 ──────────
@@ -2198,11 +1397,6 @@ void ChunkManager::unregisterChunkLightSources(const glm::ivec2& chunkPos) {
     for (int sy = 0; sy < Chunk::SECTION_COUNT; ++sy) {
         uint64_t key = makeSectionKey(cx, cz, sy);
         m_lightCaches.erase(key);
-        auto slotIt = m_lightSlotMap.find(key);
-        if (slotIt != m_lightSlotMap.end()) {
-            m_lightFreeSlots.push_back(slotIt->second);
-            m_lightSlotMap.erase(slotIt);
-        }
-        m_lightSectionMapDirty = true;  // 槽位变化，下帧重建查找表
+        m_lightSectionMapDirty = true;  // 槽位变化，下帧渲染层重建查找表
     }
 }

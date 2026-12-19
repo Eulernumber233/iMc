@@ -967,7 +967,7 @@ void VirtualShadowMap::uploadPerPageBuffers() {
 #endif
 }
 
-void VirtualShadowMap::renderPages(const ChunkManager& cm, BlockRenderer& blockRenderer) {
+void VirtualShadowMap::renderPages(const ChunkRenderer& cr, BlockRenderer& blockRenderer) {
     bool anyDirty = false;
     for (int L = 0; L < m_levelCount && !anyDirty; ++L)
         anyDirty = !m_levels[L].dirty.empty();
@@ -1000,9 +1000,9 @@ void VirtualShadowMap::renderPages(const ChunkManager& cm, BlockRenderer& blockR
 
 #ifndef IMC_BAKED_SECTION_MESH
     if (!m_pageCmds.empty()) {
-        blockRenderer.bindArenaVBO(cm.getArenaVBO());
+        blockRenderer.bindArenaVBO(cr.getArenaVBO());
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_baseSSBO);
-        if (ChunkManager::kUseGpuFrustumCulling)
+        if (ChunkRenderer::kUseGpuFrustumCulling)
             glMemoryBarrier(GL_COMMAND_BARRIER_BIT);
     }
 #endif
@@ -1103,7 +1103,7 @@ void VirtualShadowMap::setExtraShadowCasters(ExtraCasterDrawFn fn,
     m_dynamicCasterBounds = bounds;
 }
 
-void VirtualShadowMap::render(const ChunkManager& cm, BlockRenderer& blockRenderer,
+void VirtualShadowMap::render(const ChunkRenderer& cr, BlockRenderer& blockRenderer,
                               const glm::vec3& camPos,
                               const glm::mat4& view, const glm::mat4& proj,
                               const glm::mat4& jitteredProj, GLuint gDepth, GLuint gNormal,
@@ -1128,7 +1128,7 @@ void VirtualShadowMap::render(const ChunkManager& cm, BlockRenderer& blockRender
     {
         std::vector<ShadowGeometryChange> changes;
         bool fullInvalidate = false;
-        cm.consumeShadowGeometryChanges(changes, fullInvalidate);
+        cr.consumeShadowGeometryChanges(changes, fullInvalidate);
         changesEmpty = changes.empty() && !fullInvalidate;
 
         if (!rc.vsmPageCache || fullInvalidate || changes.size() > 256) {//TODO 去掉这里及其他地方的vsmPageCache，绘制作为调试宏使用
@@ -1219,7 +1219,7 @@ void VirtualShadowMap::render(const ChunkManager& cm, BlockRenderer& blockRender
     }
     if (anyNeedsWork) {
         PROFILE_SCOPE("vsm.collectCasters");
-        cm.collectShadowCasterSections(m_casters);
+        cr.collectShadowCasterSections(m_casters);
     } else {
         m_casters.clear();
     }
@@ -1230,7 +1230,7 @@ void VirtualShadowMap::render(const ChunkManager& cm, BlockRenderer& blockRender
 
     {
         PROFILE_SCOPE("vsm.renderPages");
-        renderPages(cm, blockRenderer);
+        renderPages(cr, blockRenderer);
     }
 
     // 必须在页渲染之后：valid 位要反映本帧内容是否已重画

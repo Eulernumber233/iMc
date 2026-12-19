@@ -1,6 +1,8 @@
 ﻿#pragma once
-#include "../core.h"
-#include "BlockType.h"
+#include "../../core.h"
+#include "../gl/GLCommon.h"
+#include "../../chunk/BlockType.h"
+#include "../../chunk/SectionGpuSlot.h"
 #include <vector>
 #include <map>
 #include <cstdint>
@@ -15,12 +17,7 @@
 //  - 首次分配时按 1.5x 预留，减少 grow 频率
 class ChunkArena {
 public:
-    struct Slot {
-        uint32_t offset = 0;
-        uint32_t capacity = 0;     // 实例数
-        uint32_t count = 0;        // 实际有效实例数
-        bool valid() const { return capacity > 0; }
-    };
+    using Slot = SectionGpuSlot;
 
     ChunkArena();
     ~ChunkArena();

@@ -1,7 +1,6 @@
 ﻿#pragma once
 #include <cstdint>
 #include "../core.h"
-#include "../TextureMgr.h"
 #include <functional>
 #include <unordered_map> 
 // 方块类型枚举
@@ -116,7 +115,11 @@ struct BlockFaceType
         return (type == other.type) && (face_id == other.face_id);
     }
     // 改为存储层索引 (int)
+    using TextureLayerLookupFn = int(*)(const char*);
     static std::unordered_map<BlockFaceType, int> type_to_texture;
+    // 由渲染层在纹理加载后注册「纹理层名 → 层索引」查表回调（避免 chunk 直接依赖 TextureMgr）。
+    static void setTextureLayerLookup(TextureLayerLookupFn fn);
+    static int lookupTextureLayer(const char* name);
     static void init_type_map();
     static int getTextureLayer(BlockFaceType key);
 
