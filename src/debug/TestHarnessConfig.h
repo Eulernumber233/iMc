@@ -28,6 +28,7 @@ struct TestHarnessOptions {
     bool     noTemporal       = false;  // 关闭 TAA / AO 累积 / 阴影累积
     bool     noSave           = false;  // 预留：不落盘（当前由独立 savesRoot 隔离）
     bool     lockInput        = false;  // --lock-input：忽略物理鼠标/键盘，并释放光标
+    std::string vkScreenshotPath;       // --vk-screenshot <path>：渲染几帧后读回最终画面并退出（调试）
 };
 
 inline TestHarnessOptions& testHarnessOptions() {

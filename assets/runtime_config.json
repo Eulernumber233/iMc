@@ -1,6 +1,13 @@
 {
     //--------------
     // ── 渲染 ──────────────────────────────────────────
+    "render_backend": "vulkan",
+    "vulkan_vsync": false,
+    //   Vulkan 垂直同步：false（默认）= 关闭 vsync（优先 IMMEDIATE present mode，帧间同步由
+    //   渲染层手动管理：per-slot fence + semaphore）；true = FIFO 跟随刷新率
+    //   渲染后端选择："opengl"（完整 OpenGL 管线）或 "vulkan"（Vulkan 版 RenderSystem：
+    //   当前为真实区块几何 + 完整延迟光照管线）。仅启动时读取一次，可用命令行 --render-backend 覆盖
+
     "render_radius": 16,
     //   视野半径（chunk），实际加载 (2r+1)^2 个 chunk
 

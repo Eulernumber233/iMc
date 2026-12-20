@@ -3,7 +3,8 @@
 
 约定：
   - 源文件放在 shader/vk/（按扩展名区分阶段：.vert/.frag/.comp 等）
-  - 产物写到 shader/spv/，保持与源目录相同的相对路径，扩展名改为 .spv
+  - 产物写到 shader/spv/，保持与源目录相同的相对路径，文件名追加 .spv
+    （如 skeleton.vert -> skeleton.vert.spv，避免同名的 .vert/.frag 互相覆盖）
   - 当前的 OpenGL 着色器仍在 shader/ 下，不使用本脚本（它们是 GL 风格 GLSL）
 
 用法：
@@ -82,11 +83,32 @@ def collect_sources(src_dir: Path) -> list[Path]:
     return sorted(files)
 
 
-def needs_rebuild(src: Path, dst: Path, force: bool) -> bool:
+def _latest_header_mtime(src: Path, src_root: Path) -> float:
+    """返回 src 可能 #include 的头文件（同目录 / 源根 / common 下 .glsl/.h/.inc）的最新 mtime。"""
+    latest = 0.0
+    dirs = {src.parent, src_root, src_root / "common"}
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for p in d.iterdir():
+            if p.is_file() and p.suffix.lower() in INCLUDE_EXTS:
+                try:
+                    latest = max(latest, p.stat().st_mtime)
+                except OSError:
+                    pass
+    return latest
+
+
+def needs_rebuild(src: Path, dst: Path, force: bool, src_root: Path | None = None) -> bool:
     if force or not dst.is_file():
         return True
     try:
-        return src.stat().st_mtime > dst.stat().st_mtime
+        src_mtime = src.stat().st_mtime
+        if src_mtime > dst.stat().st_mtime:
+            return True
+        if src_root is not None and _latest_header_mtime(src, src_root) > dst.stat().st_mtime:
+            return True
+        return False
     except OSError:
         return True
 
@@ -127,8 +149,8 @@ def main(argv: list[str] | None = None) -> int:
     failed = 0
     for src in sources:
         rel = src.relative_to(src_dir)
-        dst = out_dir / rel.with_suffix(".spv")
-        if not needs_rebuild(src, dst, args.force):
+        dst = out_dir / rel.parent / (rel.name + ".spv")
+        if not needs_rebuild(src, dst, args.force, src_dir):
             skipped += 1
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -136,8 +158,12 @@ def main(argv: list[str] | None = None) -> int:
         cmd = [str(glslc), f"--target-env={args.target_env}"]
         if args.release:
             cmd.append("-O")
-        # 允许着色器用 #include 引用同目录下的 .glsl 头文件
-        cmd += ["-I", str(src.parent), str(src), "-o", str(dst)]
+        # 允许着色器用 #include 引用同目录/根目录/公共目录下的 .glsl 头文件
+        include_dirs = [src.parent, src_dir, src_dir / "common"]
+        for inc in include_dirs:
+            if inc.is_dir():
+                cmd += ["-I", str(inc)]
+        cmd += [str(src), "-o", str(dst)]
 
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding="utf-8", errors="replace")

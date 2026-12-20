@@ -90,6 +90,9 @@ void RuntimeConfig::loadFrom(const std::string& path) {
         return;
     }
 
+    if (root.isMember("render_backend")) renderBackend = root["render_backend"].asString();
+    if (root.isMember("vulkan_validation")) vulkanValidation = root["vulkan_validation"].asBool();
+    if (root.isMember("vulkan_vsync")) vulkanVsync = root["vulkan_vsync"].asBool();
     if (root.isMember("render_radius")) renderRadius = root["render_radius"].asInt();
     if (root.isMember("max_inflight_requests")) maxInflightRequests = root["max_inflight_requests"].asInt();
     if (root.isMember("max_uploads_per_frame")) maxUploadsPerFrame = root["max_uploads_per_frame"].asInt();

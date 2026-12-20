@@ -13,6 +13,9 @@
 #include "../Player.h"
 #include "../Camera.h"
 #include "../render/RenderSystem.h"
+#include "../render/RenderBackend.h"
+#include "../render/VirtualShadowMap.h"
+#include "../render/debug/TestLights.h"
 #include "../chunk/ChunkManager.h"
 #include "../chunk/BlockType.h"
 #include "../RuntimeConfig.h"
@@ -380,10 +383,21 @@ std::string TestHarness::buildStatsJson() {
     r["harness"]["no_temporal"] = opt.noTemporal;
     r["harness"]["disable_temporal_effects"] = RuntimeConfig::get().disableTemporalEffects;
 
-    // GL 错误（不吞掉，便于自动化门禁）
+    // 渲染错误（不吞掉，便于自动化门禁）：
+    //   OpenGL 后端收集 glGetError；Vulkan 后端收集 Validation Error 到 validation_errors。
     Json::Value glErrors(Json::arrayValue);
-    for (int e : render::gl::pollGlErrors()) glErrors.append(e);
+    Json::Value validationErrors(Json::arrayValue);
+    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
+        if (rs) {
+            for (const std::string& e : rs->drainRenderValidationErrors()) {
+                validationErrors.append(e);
+            }
+        }
+    } else {
+        for (int e : render::gl::pollGlErrors()) glErrors.append(e);
+    }
     r["gl_errors"] = glErrors;
+    r["validation_errors"] = validationErrors;
 
     // Profiler 快照（JSON 字符串，解析失败则原样返回）
     std::string prof = Profiler::snapshotJson();

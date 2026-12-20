@@ -1,0 +1,81 @@
+#version 460
+
+// section 级 GPU 视锥剔除（Vulkan 版，对应 GL 的 shader/frustum_cull.comp）。
+// 每条 draw command 对应一个 section AABB：
+//   不可见 → instanceCount = 0（vkCmdDrawIndexedIndirect 自动跳过）
+//   可见   → 恢复原始 instanceCount（从 sectionBases[idx].w 还原）
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// 布局与 VkDrawIndexedIndirectCommand / 顶点输入一一对应
+struct DrawCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer SectionBases {
+    vec4 sectionBases[];   // xyz = section 原点, w = 原始 instanceCount 的位模式
+};
+
+layout(std430, set = 0, binding = 1) buffer CommandBuffer {
+    DrawCommand commands[];
+};
+
+layout(std140, set = 0, binding = 2) uniform CullParams {
+    vec4  frustumPlanes[6];  // 视锥体 6 平面 (normal.xyz, distance)
+    vec4  cameraPos_dist;    // xyz = 相机位置, w = 最大距离
+    ivec4 params;            // x = maxDownSections, y = cameraSectionY, z = numDrawCommands
+};
+
+bool aabbInFrustum(vec3 aabbMin, vec3 aabbMax) {
+    for (int i = 0; i < 6; ++i) {
+        vec4 plane = frustumPlanes[i];
+        vec3 p = aabbMin;
+        if (plane.x >= 0.0) p.x = aabbMax.x;
+        if (plane.y >= 0.0) p.y = aabbMax.y;
+        if (plane.z >= 0.0) p.z = aabbMax.z;
+        if (dot(plane.xyz, p) + plane.w < 0.0) return false;
+    }
+    return true;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= uint(params.z)) return;
+
+    vec4 base = sectionBases[idx];
+    uint origCount = floatBitsToUint(base.w);
+
+    if (origCount == 0u) {
+        commands[idx].instanceCount = 0u;
+        return;
+    }
+
+    vec3 origin = base.xyz;
+
+    int sectionY = int(origin.y) / 16;
+    if (sectionY < params.y - params.x) {
+        commands[idx].instanceCount = 0u;
+        return;
+    }
+
+    vec3 center = origin + vec3(8.0);
+    vec3 d = center - cameraPos_dist.xyz;
+    float maxDist = cameraPos_dist.w;
+    if (dot(d, d) > maxDist * maxDist) {
+        commands[idx].instanceCount = 0u;
+        return;
+    }
+
+    vec3 aabbMin = origin;
+    vec3 aabbMax = origin + vec3(16.0);
+    if (!aabbInFrustum(aabbMin, aabbMax)) {
+        commands[idx].instanceCount = 0u;
+        return;
+    }
+
+    commands[idx].instanceCount = origCount;
+}

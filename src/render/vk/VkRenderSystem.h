@@ -1,0 +1,213 @@
+﻿#pragma once
+#include "VkContext.h"
+#include "VkSwapchain.h"
+#include "VkShader.h"
+#include "util/VkResource.h"
+#include "util/VkUploadManager.h"
+#include "util/VkPipelineBuilder.h"
+#include "util/VkDescriptorAllocator.h"
+#include "chunk/VkChunkRenderer.h"
+#include "../../debug/TestHarnessConfig.h"
+#include "../../UI/UIManager.h"
+#include "../../chunk/BlockType.h"
+
+#include <glm/glm.hpp>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct GLFWwindow;
+class Camera;
+class ChunkManager;
+class Player;
+class NetManager;
+class DroppedItemManager;
+
+// Vulkan 版 RenderSystem（由 RenderSystem 门面驱动，运行在同一个 World 主循环中）。
+// 当前进度（Step 3）：
+//   1) G-Buffer 几何 pass：动态渲染（4 张颜色附件 + D32 深度），通过 VkChunkRenderer
+//      以实例化 + GPU 视锥剔除 + vkCmdDrawIndexedIndirect 渲染真实区块地形；
+//   2) 延迟光照 pass：全屏三角形采样 G-Buffer，输出到交换链；
+//   3) 每帧把最终画面拷贝到 m_lastFrame，供测试台 capturePassToPPM("final") 读回；
+//   4) 窗口 resize 重建交换链与 G-Buffer；时间/太阳状态与门面接口完整实现。
+// 每个在途帧（kFrameOverlap）各自持有一套 G-Buffer、UBO 与 SSBO。
+namespace render::vk {
+
+class VkRenderSystem {
+public:
+    static constexpr uint32_t kFrameOverlap = VkChunkRenderer::kFrameOverlap;
+    static constexpr float kTimeScaleMax = 6.0f;
+
+    VkRenderSystem();
+    ~VkRenderSystem();
+    VkRenderSystem(const VkRenderSystem&) = delete;
+    VkRenderSystem& operator=(const VkRenderSystem&) = delete;
+
+    bool initialize(GLFWwindow* window, std::string* err = nullptr);
+    void shutdown();
+    bool isInitialized() const { return m_initialized; }
+
+    // ---- 门面驱动的帧接口 ----
+    void render(ChunkManager& chunkManager,
+                const glm::mat4& view,
+                const glm::mat4& projection,
+                std::shared_ptr<Camera> camera,
+                float deltaTime,
+                Player* player = nullptr,
+                NetManager* netManager = nullptr,
+                DroppedItemManager* droppedItems = nullptr);
+    void present();
+
+    // ---- 状态/接口（与 GL 后端语义一致）----
+    void setSelectedBlock(const glm::ivec3& blockPos) {
+        m_selectedBlockPos = blockPos;
+        m_hasSelectedBlock = true;
+    }
+    void clearSelectedBlock() { m_hasSelectedBlock = false; }
+
+    void setLightDirection(const glm::vec3& direction) { m_lightDirection = direction; }
+    void setLightColor(const glm::vec3& color) { m_lightColor = color; }
+    void setLightIntensity(float intensity) { m_lightIntensity = intensity; }
+    void setAmbientColor(const glm::vec3& color) { m_ambientColor = color; }
+
+    int getDrawCalls() const { return m_chunkRenderer.getDrawCommandCount(); }
+    int getTotalInstances() const { return m_chunkRenderer.getVisibleInstanceCount(); }
+    int getFrameIndex() const { return (int)m_presentedFrames; }
+    int getScreenWidth() const { return m_screenWidth; }
+    int getScreenHeight() const { return m_screenHeight; }
+    float getSunIntensity() const { return m_sunIntensity; }
+
+    void initUI();
+    UIManager& getUIManager() { return m_uiManager; }
+    void onFramebufferResize(int width, int height);
+    void setScreenSize(int width, int height);
+
+    void toggleWeather() {}
+    void emitBlockDebris(const glm::vec3&, BlockType, int = 50) {}
+    int getParticleCount() const { return 0; }
+
+    // ---- 世界时间控制（与 GL 后端一致）----
+    void adjustTimeScale(float delta) {
+        m_timeScale = glm::clamp(m_timeScale + delta, -kTimeScaleMax, kTimeScaleMax);
+    }
+    void toggleSunMoving() { m_sunMoving = !m_sunMoving; }
+    void setWorldTime(float hour) { m_worldTimeHours = glm::mod(hour, 24.0f); }
+    void setSunMoving(bool moving) { m_sunMoving = moving; }
+    void setTimeScale(float s) { m_timeScale = glm::clamp(s, -kTimeScaleMax, kTimeScaleMax); }
+    float getTimeScale() const { return m_timeScale; }
+    float getWorldTime() const { return m_worldTimeHours; }
+    bool isSunMoving() const { return m_sunMoving; }
+    void setTimeExternallyDriven(bool v) { m_timeExternallyDriven = v; }
+    bool isTimeExternallyDriven() const { return m_timeExternallyDriven; }
+
+    // 取出并清空 Validation Error 消息（自动化 stats 用）。
+    std::vector<std::string> drainValidationErrors();
+
+#if IMC_TEST_HARNESS
+    bool capturePassToPPM(const std::string& pass, const std::string& path,
+                          std::string* err = nullptr);
+    bool dumpVsmState(const std::string& /*path*/) { return false; }
+    void requestVsmRebuild() {}
+#endif
+
+private:
+    struct FrameData {
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkSemaphore imageAvailable = VK_NULL_HANDLE;
+        VkFence inFlightFence = VK_NULL_HANDLE;
+    };
+
+    // 一套 G-Buffer：4 张颜色附件 + 深度（每个在途帧一套）
+    struct GBufferTargets {
+        GpuImage color[4];
+        GpuImage depth;
+    };
+
+    bool createFrameData(std::string* err);
+    void destroyFrameData();
+    bool createGBufferTargets(std::string* err);
+    void destroyGBufferTargets();
+    bool createDescriptorResources(std::string* err);
+    void destroyDescriptorResources();
+    bool updateLightingDescriptorSets(std::string* err);
+    void updateLightingLightSets();
+    bool createPipelines(std::string* err);
+    void destroyPipelines();
+    bool recreateSwapchain(std::string* err);
+
+    // 世界时间推进 + 太阳方向/强度/色温计算（与 GL 后端公式一致）
+    void moveDirLight(float deltaTime);
+
+    void recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint32_t frameSlot);
+    bool readbackImageToPPM(VkImage image, VkFormat format, VkExtent2D extent,
+                            bool gammaEncode, const std::string& path, std::string* err);
+
+    GLFWwindow* m_window = nullptr;
+    bool m_initialized = false;
+    int m_screenWidth = 0;
+    int m_screenHeight = 0;
+
+    VkSwapchain m_swapchain;
+    FrameData m_frames[kFrameOverlap]{};
+    GBufferTargets m_gBuffer[kFrameOverlap]{};
+
+    // 最终画面副本（交换链图像每帧拷贝到这里，供测试台读回）
+    GpuImage m_lastFrame;
+    bool m_lastFrameHasData = false;
+
+    // 延迟光照着色器模块（SPIRV-Reflect 反射）
+    ShaderModule m_lightingVert;
+    ShaderModule m_lightingFrag;
+    ReflectedLayout m_lightingLayout;
+
+    // 延迟光照 pass 的 G-Buffer 采样资源
+    VkSampler m_gBufferSampler = VK_NULL_HANDLE;
+    DescriptorAllocator m_descriptorAllocator;
+    VkDescriptorSet m_lightingSet0[kFrameOverlap]{}; // set 0: LightingUniforms UBO
+    VkDescriptorSet m_lightingSet1[kFrameOverlap]{}; // set 1: G-Buffer + AO/阴影采样
+    VkDescriptorSet m_lightingSet3[kFrameOverlap]{}; // set 3: 块光照 SSBO
+    GpuBuffer m_lightingUniforms[kFrameOverlap];     // per-frame LightingUniforms
+    GpuImage m_fallbackWhite;                        // 1x1 白色纹理（AO/阴影占位，Step 5/6 替换）
+    uint32_t m_lastLightBufferGen = 0;
+
+    // 上传辅助（一次性命令提交：纹理上传由 VkTextureMgr 负责）
+    VkUploadManager m_uploadManager;
+
+    // 延迟光照管线
+    VkPipeline m_lightingPipeline = VK_NULL_HANDLE;
+    VkFormat m_lightingPipelineFormat = VK_FORMAT_UNDEFINED;
+
+    // 区块渲染器（arena / SSBO / 视锥剔除 compute / G-Buffer 实例化绘制）
+    VkChunkRenderer m_chunkRenderer;
+
+    // 帧循环状态
+    uint32_t m_frameSlot = 0;
+    uint32_t m_presentedFrames = 0;
+    bool m_pendingPresent = false;
+    uint32_t m_pendingImageIndex = 0;
+
+    // 时间 / 太阳状态
+    float m_worldTimeHours = 9.0f;
+    float m_timeScale = 0.02f;
+    bool m_sunMoving = true;
+    bool m_timeExternallyDriven = false;
+    float m_sunIntensity = 1.0f;
+    float m_sunWarmth = 0.0f;
+    glm::vec3 m_sunDiffuseColor{ 1.0f };
+    glm::vec3 m_lightDirection{ 0.5f, 1.0f, 0.3f };
+    glm::vec3 m_lightColor{ 1.0f };
+    float m_lightIntensity = 1.0f;
+    glm::vec3 m_ambientColor{ 0.1f };
+    glm::vec3 m_lightPos{ 30.0f, 100.0f, 0.0f };
+
+    // 选中方块（后续正向描边 pass 使用）
+    glm::ivec3 m_selectedBlockPos{ 0 };
+    bool m_hasSelectedBlock = false;
+
+    // UI 数据层（Player / World 在 Vulkan 模式下同样使用）
+    UIManager m_uiManager;
+};
+
+} // namespace render::vk

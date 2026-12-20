@@ -13,6 +13,22 @@ public:
     // 普通消费方仍应用 get()（const），避免无意改动配置。
     static RuntimeConfig& getMutable();
 
+    // 渲染后端开关："opengl"或 "vulkan"。
+    // 仅启动时解析一次；命令行 --render-backend 优先级更高。
+    std::string renderBackend = "vulkan";
+
+    // Vulkan Validation Layer 开关（仅 Vulkan 后端生效）。
+    // 默认 Debug 构建开启、Release 关闭；可在 runtime_config.json 用
+    // "vulkan_validation" 覆盖（Layer 不可用时自动降级关闭）。
+#if defined(_DEBUG)
+    bool vulkanValidation = true;
+#else
+    bool vulkanValidation = false;
+#endif
+    // Vulkan 垂直同步（present mode：true=FIFO，false=优先 IMMEDIATE，次选 MAILBOX/FIFO）。
+    // 默认关闭：帧率不锁刷新率，帧间同步由渲染层手动管理（per-slot fence + semaphore）。
+    bool vulkanVsync = false;
+
     int renderRadius = 8;                // 渲染半径（chunk），视野内加载 (2r+1)^2 个 chunk
     int maxInflightRequests = 32;        // 同时投递的最大 build 任务数，超过则暂停请求新 chunk
     int maxUploadsPerFrame = 8;          // 每帧最多上传多少个脏 section 到 GPU

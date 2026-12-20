@@ -14,6 +14,8 @@ struct CmdlineArgs {
     std::string worldName;
     int winPosX = -1;
     int winPosY = -1;
+    std::string renderBackend;   // --render-backend opengl|vulkan（空 = 使用 runtime_config）
+    std::string vkScreenshot;    // --vk-screenshot <path>：Vulkan 骨架截图后退出（调试）
 
 #if IMC_TEST_HARNESS
     // 自动化测试启动参数（不影响未传这些参数时的行为）。

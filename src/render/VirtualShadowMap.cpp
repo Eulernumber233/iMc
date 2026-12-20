@@ -2,7 +2,7 @@
 #if IMC_SHADOW_VSM
 #include "VirtualShadowMap.h"
 
-#include "RenderSystem.h"   // BlockRenderer 完整类型
+#include "gl/GlRenderSystem.h"   // BlockRenderer 完整类型
 #include "../chunk/Section.h"
 #include "../RuntimeConfig.h"
 #include "../debug/Profiler.h"

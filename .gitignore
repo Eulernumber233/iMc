@@ -382,3 +382,6 @@ tools/harness/__pycache__/
 !src/render/debug/**
 # 回归基线截图体积较大，默认不入库（需要时 git add -f）
 tools/harness/baselines/*/
+
+# Vulkan 着色器离线编译产物（由 tools/compile_shaders.py / PreBuildEvent 生成）
+shader/spv/

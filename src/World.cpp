@@ -15,6 +15,7 @@
 #include "render/ShadowConfig.h"
 #include "debug/TestHarness.h"
 #include "render/gl/GLContext.h"
+#include "render/RenderBackend.h"
 #include <GLFW/glfw3.h>
 #include "debug/Profiler.h"
 #include "net/NetManager.h"
@@ -158,7 +159,7 @@ int World::run() {
     BlockModelRegistry::instance().initialize();
 
     // 初始化渲染系统
-    RenderSystem renderSystem(SCR_WIDTH, SCR_HEIGHT);
+    RenderSystem renderSystem(SCR_WIDTH, SCR_HEIGHT, m_window);
     m_renderSystem = &renderSystem;
     if (!renderSystem.initialize()) {
         std::cerr << "Failed to initialize render system" << std::endl;
@@ -168,14 +169,17 @@ int World::run() {
 #if IMC_TEST_HARNESS
     // 初始化调试面板（ImGui）。此时 GL 上下文 current、GLFW 回调已在构造函数注册，
     // ImGui 会安装链式回调接住并转发它们。
-    m_debugUI = std::make_unique<DebugUI>();
-    m_debugUI->init(m_window);
+    // Vulkan 后端：ImGui Vulkan 后端在 Step 9 接入，当前跳过 GL ImGui 初始化。
+    if (getActiveRenderBackend() != RenderBackend::Vulkan) {
+        m_debugUI = std::make_unique<DebugUI>();
+        m_debugUI->init(m_window);
 
 #if IMC_SHADOW_VSM
-    // 「Shadow / VSM」面板：把 RenderSystem 持有的上下文（RuntimeConfig +
-    // TestLightScene + 统计）交给 DebugUI。宏关闭时整段不编译。
-    m_debugUI->setShadowContext(renderSystem.getShadowDebugContext());
+        // 「Shadow / VSM」面板：把 RenderSystem 持有的上下文（RuntimeConfig +
+        // TestLightScene + 统计）交给 DebugUI。宏关闭时整段不编译。
+        m_debugUI->setShadowContext(renderSystem.getShadowDebugContext());
 #endif
+    }
 #endif
 
     // 设置光照参数
@@ -383,6 +387,9 @@ int World::run() {
 #endif
 
     // 主循环
+    const double loopStartTime = glfwGetTime();
+    int loopFrameCount = 0;
+    bool screenshotRequested = false;
     while (!glfwWindowShouldClose(m_window)) {
         float currentFrame = static_cast<float>(glfwGetTime());
         static float lastFrame = currentFrame; // 初始化为当前时间，避免第一帧deltaTime过大
@@ -570,6 +577,28 @@ int World::run() {
                             m_netManager.get(), m_droppedItems.get());
 
 #if IMC_TEST_HARNESS
+        ++loopFrameCount;
+        // --vk-screenshot：渲染几帧后读回最终画面并退出（Vulkan 调试快捷入口）
+        if (!screenshotRequested && !testHarnessOptions().vkScreenshotPath.empty() &&
+            loopFrameCount >= 3) {
+            const std::string shotPath = testHarnessOptions().vkScreenshotPath;
+            std::string shotErr;
+            if (renderSystem.capturePassToPPM("final", shotPath, &shotErr)) {
+                std::cout << "[World] 截图已保存: " << shotPath << std::endl;
+            } else {
+                std::cerr << "[World] 截图失败: " << shotErr << std::endl;
+            }
+            screenshotRequested = true;
+            glfwSetWindowShouldClose(m_window, GLFW_TRUE);
+        }
+        // --exit-after 看门狗（未启用自动化控制台时的简化路径）
+        if (!m_testHarness && testHarnessOptions().exitAfterSeconds > 0.0f &&
+            glfwGetTime() - loopStartTime >= (double)testHarnessOptions().exitAfterSeconds) {
+            glfwSetWindowShouldClose(m_window, GLFW_TRUE);
+        }
+#endif
+
+#if IMC_TEST_HARNESS
         // 命令在本帧渲染完成之后执行：截图读到的就是当前帧 FBO 内容。
         if (m_testHarness) m_testHarness->endFrame();
 #endif
@@ -587,7 +616,7 @@ int World::run() {
 
         {
             PROFILE_SCOPE("swapBuffers");
-            render::gl::presentWindow(m_window);
+            renderSystem.present();
         }
         glfwPollEvents();
 
@@ -1156,7 +1185,7 @@ void World::framebufferSizeCallback(GLFWwindow* window, int width, int height) {
     World* world = static_cast<World*>(glfwGetWindowUserPointer(window));
     if (world && world->getRenderSystem()) {
         world->getRenderSystem()->onFramebufferResize(width, height);
-    } else {
+    } else if (getActiveRenderBackend() == RenderBackend::OpenGL) {
         render::gl::setViewport(0, 0, width, height);
     }
 }

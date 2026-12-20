@@ -2,8 +2,10 @@
 #include "save/ChunkSaveManager.h"
 #include "Data.h"
 #include "RuntimeConfig.h"
+#include "render/RenderBackend.h"
 #include "render/gl/GLContext.h"
 #include "render/gl/ShaderOptions.h"
+#include "render/vk/VkApp.h"
 #include "item/ItemRegistry.h"
 #include <iostream>
 #include <random>
@@ -22,7 +24,11 @@ namespace {
     constexpr uint16_t DEFAULT_PORT = 60011;
 
     void framebufferSizeCallback(GLFWwindow* window, int width, int height) {
-        render::gl::setViewport(0, 0, width, height);
+        // Vulkan 后端没有当前 GL 上下文，不能调 glViewport；窗口尺寸变化由
+        // Vulkan 骨架循环每帧检查并重建交换链处理。
+        if (getActiveRenderBackend() == RenderBackend::OpenGL) {
+            render::gl::setViewport(0, 0, width, height);
+        }
     }
 
     bool setWindowIcon(GLFWwindow* window, const char* iconPath) {
@@ -90,6 +96,12 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
         } else if (arg == "--no-rebuild-shaders") {
             // 强制走磁盘缓存查找（覆盖配置文件里的 force_recompile_shaders=true）
             setForceRecompileShadersOverride(0);
+        } else if (arg == "--render-backend") {
+            // 渲染后端切换：opengl（默认）/ vulkan，覆盖 runtime_config 的 render_backend
+            if (i + 1 < argc) m_cmdline.renderBackend = argv[++i];
+        } else if (arg == "--vk-screenshot") {
+            // Vulkan 骨架调试：渲染若干帧后把画面读回写成 PPM 并关闭窗口
+            if (i + 1 < argc) m_cmdline.vkScreenshot = argv[++i];
 #if IMC_TEST_HARNESS
         } else if (arg == "--automation") {
             // 开启 127.0.0.1 自动化控制通道（可选端口，默认 60012）。
@@ -127,6 +139,16 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
         }
     }
 
+    if (!m_cmdline.renderBackend.empty()) {
+        RenderBackend backend;
+        if (parseRenderBackendName(m_cmdline.renderBackend, &backend)) {
+            setRenderBackendOverride(backend);
+        } else {
+            std::cerr << "[CLI] 未知渲染后端 \"" << m_cmdline.renderBackend
+                      << "\"（可选 opengl / vulkan），将回退到配置文件/默认值" << std::endl;
+        }
+    }
+
 #if IMC_TEST_HARNESS
     // 把命令行选项写入进程级测试配置（World / TestHarness 读取）。
     TestHarnessOptions& opt = testHarnessOptions();
@@ -140,6 +162,7 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
     opt.savesRoot        = m_cmdline.savesRoot;
     opt.noTemporal       = m_cmdline.noTemporal;
     opt.lockInput        = m_cmdline.lockInput;
+    opt.vkScreenshotPath = m_cmdline.vkScreenshot;
 #endif
 }
 
@@ -173,6 +196,21 @@ void CliManager::parseAddr(const std::string& line, std::string& ip, uint16_t& p
 // ============================================================================
 
 bool CliManager::initPersistentContext() {
+    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
+        if (!render::vk::initPersistentContext()) {
+            m_glfwInitialized = false;
+            return false;
+        }
+        m_glfwInitialized = true;
+        // 物品注册表是纯 JSON 数据资产，与图形 API 无关；图标纹理由 Vulkan 纹理层加载。
+        ItemRegistry::instance().load();
+        if (!render::vk::initPersistentResources()) {
+            m_glfwInitialized = false;
+            return false;
+        }
+        return true;
+    }
+
     if (!render::gl::initPersistentContext(&m_persistentCtx)) {
         m_glfwInitialized = false;
         return false;
@@ -186,6 +224,11 @@ bool CliManager::initPersistentContext() {
 }
 
 void CliManager::destroyPersistentContext() {
+    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
+        render::vk::shutdownPersistentContext();
+        m_glfwInitialized = false;
+        return;
+    }
     render::gl::shutdownPersistentContext(m_persistentCtx);
     m_persistentCtx = nullptr;
     m_glfwInitialized = false;
@@ -193,7 +236,12 @@ void CliManager::destroyPersistentContext() {
 
 GLFWwindow* CliManager::createWindow() {
     // 共享持久化上下文，纹理等容器对象在所有窗口间共享
-    GLFWwindow* window = render::gl::createGameWindow(m_persistentCtx);
+    GLFWwindow* window = nullptr;
+    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
+        window = render::vk::createGameWindow();
+    } else {
+        window = render::gl::createGameWindow(m_persistentCtx);
+    }
     if (!window) return nullptr;
     glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
 
@@ -216,6 +264,10 @@ GLFWwindow* CliManager::createWindow() {
 }
 
 void CliManager::destroyWindow(GLFWwindow* window) {
+    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
+        render::vk::destroyGameWindow(window);
+        return;
+    }
     render::gl::destroyGameWindow(window, m_persistentCtx);
 }
 
@@ -358,7 +410,7 @@ namespace {
 
 int CliManager::run() {
     if (!initPersistentContext()) {
-        std::cerr << "[CLI] Failed to init persistent GL context" << std::endl;
+        std::cerr << "[CLI] Failed to init persistent render context" << std::endl;
         return -1;
     }
 

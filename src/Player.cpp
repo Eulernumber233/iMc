@@ -3,6 +3,8 @@
 #include "chunk/ChunkManager.h"
 #include "save/ChunkSaveManager.h"
 #include "render/RenderSystem.h"
+#include "render/RenderBackend.h"
+#include "collision/Ray.h"
 #include "render/model/PlayerModelRenderer.h"
 #include "UI/UIManager.h"
 #include "item/ItemRegistry.h"
@@ -82,10 +84,13 @@ void Player::initialize(UIManager& uiManager, const std::string& skinPath) {
         std::cerr << "Player: Failed to initialize PlayerModel" << std::endl;
         m_model.reset();
     }
-    m_modelRenderer = std::make_unique<PlayerModelRenderer>();
-    if (!m_model || !m_modelRenderer->initialize(*m_model, skinPath)) {
-        std::cerr << "Player: Failed to initialize PlayerModelRenderer" << std::endl;
-        m_modelRenderer.reset();
+    // Vulkan 后端：PlayerModelRenderer 是 GL 实现，模型/皮肤渲染将在 Step 8 接入 Vulkan
+    if (getActiveRenderBackend() != RenderBackend::Vulkan) {
+        m_modelRenderer = std::make_unique<PlayerModelRenderer>();
+        if (!m_model || !m_modelRenderer->initialize(*m_model, skinPath)) {
+            std::cerr << "Player: Failed to initialize PlayerModelRenderer" << std::endl;
+            m_modelRenderer.reset();
+        }
     }
 }
 
