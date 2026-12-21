@@ -7,6 +7,8 @@
 #include "util/VkPipelineBuilder.h"
 #include "util/VkDescriptorAllocator.h"
 #include "chunk/VkChunkRenderer.h"
+#include "passes/VkAoPass.h"
+#include "passes/VkShadowPass.h"
 #include "../../debug/TestHarnessConfig.h"
 #include "../../UI/UIManager.h"
 #include "../../chunk/BlockType.h"
@@ -117,6 +119,10 @@ private:
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
         VkFence inFlightFence = VK_NULL_HANDLE;
+        // AO 时域历史跨帧信号量：本帧提交完成时 signal，下一帧提交在 ALL_COMMANDS 等待，
+        // 保证 ping-pong 历史读写（RAW/WAR）与布局转换跨提交同步。
+        VkSemaphore aoHistory = VK_NULL_HANDLE;
+        bool aoHistorySignaled = false;
     };
 
     // 一套 G-Buffer：4 张颜色附件 + 深度（每个在途帧一套）
@@ -133,6 +139,8 @@ private:
     void destroyDescriptorResources();
     bool updateLightingDescriptorSets(std::string* err);
     void updateLightingLightSets();
+    // 每帧更新本帧槽延迟光照 set 1 binding 5（阴影可见度视图随时间域 ping-pong 变化）
+    void updateLightingShadowBinding(uint32_t frameSlot);
     bool createPipelines(std::string* err);
     void destroyPipelines();
     bool recreateSwapchain(std::string* err);
@@ -143,6 +151,10 @@ private:
     void recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint32_t frameSlot);
     bool readbackImageToPPM(VkImage image, VkFormat format, VkExtent2D extent,
                             bool gammaEncode, const std::string& path, std::string* err);
+    bool readbackR16FToPPM(VkImage image, VkExtent2D extent, const std::string& path,
+                           std::string* err);
+    bool readbackR8ToPPM(VkImage image, VkExtent2D extent, const std::string& path,
+                         std::string* err);
 
     GLFWwindow* m_window = nullptr;
     bool m_initialized = false;
@@ -164,6 +176,7 @@ private:
 
     // 延迟光照 pass 的 G-Buffer 采样资源
     VkSampler m_gBufferSampler = VK_NULL_HANDLE;
+    VkSampler m_linearClampSampler = VK_NULL_HANDLE; // 阴影可见度采样（与 GL LINEAR 一致）
     DescriptorAllocator m_descriptorAllocator;
     VkDescriptorSet m_lightingSet0[kFrameOverlap]{}; // set 0: LightingUniforms UBO
     VkDescriptorSet m_lightingSet1[kFrameOverlap]{}; // set 1: G-Buffer + AO/阴影采样
@@ -182,9 +195,27 @@ private:
     // 区块渲染器（arena / SSBO / 视锥剔除 compute / G-Buffer 实例化绘制）
     VkChunkRenderer m_chunkRenderer;
 
+    // ---- GPU 时间戳诊断（环境变量 IMC_VK_GPUTIME 开启；用于定位各 pass GPU 耗时）----
+    static constexpr int kGpuStampCount = 8;
+    VkQueryPool m_gpuQueryPool = VK_NULL_HANDLE;
+    float m_gpuTimestampPeriod = 0.0f;
+    bool m_gpuTiming = false;
+    bool m_gpuStampValid[kFrameOverlap]{};
+    double m_gpuStampAccum[kGpuStampCount - 1]{};
+    uint32_t m_gpuStampFrames = 0;
+
+    // AO 管线（HBAO + 时域累积 + 模糊，Step 5）
+    VkAoPass m_aoPass;
+
+    // 阴影管线（CSM + PCSS + 时域累积，Step 6.1）
+    VkShadowPass m_shadowPass;
+
     // 帧循环状态
     uint32_t m_frameSlot = 0;
     uint32_t m_presentedFrames = 0;
+    uint32_t m_frameIndex = 0;          // 已提交帧序号（HBAO 蓝噪声去相关 / 历史有效性）
+    uint32_t m_lastRenderedSlot = 0;    // 最近一次成功提交所用的帧槽（测试读回 AO 用）
+    bool m_hasRenderedFrame = false;
     bool m_pendingPresent = false;
     uint32_t m_pendingImageIndex = 0;
 

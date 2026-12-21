@@ -186,6 +186,12 @@
     <ClCompile Include="src\render\vk\chunk\VkChunkRenderer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="src\render\vk\passes\VkAoPass.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\vk\passes\VkShadowPass.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="src\render\ui\UIRenderer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -501,6 +507,12 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\render\vk\chunk\VkChunkRenderer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\vk\passes\VkAoPass.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\vk\passes\VkShadowPass.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\render\vk\util\VkProjection.h">

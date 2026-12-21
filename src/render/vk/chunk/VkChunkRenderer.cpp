@@ -95,10 +95,16 @@ bool VkChunkRenderer::initialize(VkTextureMgr* textures, const std::vector<VkFor
                                 VK_SHADER_STAGE_FRAGMENT_BIT, err)) break;
         if (!m_cullShader.init(device(), "shader/spv/chunk/frustum_cull.comp.spv",
                                VK_SHADER_STAGE_COMPUTE_BIT, err)) break;
+        if (!m_depthVert.init(device(), "shader/spv/passes/shadow_mapping_depth.vert.spv",
+                              VK_SHADER_STAGE_VERTEX_BIT, err)) break;
+        if (!m_depthFrag.init(device(), "shader/spv/passes/shadow_mapping_depth.frag.spv",
+                              VK_SHADER_STAGE_FRAGMENT_BIT, err)) break;
 
         if (!buildReflectedLayout(device(), { &m_gbufferVert, &m_gbufferFrag },
                                   &m_gbufferLayout, err)) break;
         if (!buildReflectedLayout(device(), { &m_cullShader }, &m_cullLayout, err)) break;
+        if (!buildReflectedLayout(device(), { &m_depthVert, &m_depthFrag },
+                                  &m_depthLayout, err)) break;
 
         if (m_gbufferLayout.setLayouts.size() < 4) {
             setError(err, "区块 G-Buffer 着色器反射出的 set 数量不足（需要 set 0..3）");
@@ -106,6 +112,11 @@ bool VkChunkRenderer::initialize(VkTextureMgr* textures, const std::vector<VkFor
         }
         if (m_cullLayout.setLayouts.empty()) {
             setError(err, "视锥剔除着色器反射失败（缺少 set 0）");
+            break;
+        }
+        if (m_depthLayout.setLayouts.size() < 4 ||
+            m_depthLayout.setLayouts[3] == VK_NULL_HANDLE) {
+            setError(err, "阴影深度着色器反射失败（缺少 set 3）");
             break;
         }
 
@@ -145,8 +156,9 @@ bool VkChunkRenderer::initialize(VkTextureMgr* textures, const std::vector<VkFor
             fs.frameSet = m_allocator.allocate(m_gbufferLayout.setLayouts[0]);
             fs.sectionSet = m_allocator.allocate(m_gbufferLayout.setLayouts[3]);
             fs.cullSet = m_allocator.allocate(m_cullLayout.setLayouts[0]);
+            fs.depthSet = m_allocator.allocate(m_depthLayout.setLayouts[3]);
             if (fs.frameSet == VK_NULL_HANDLE || fs.sectionSet == VK_NULL_HANDLE ||
-                fs.cullSet == VK_NULL_HANDLE) {
+                fs.cullSet == VK_NULL_HANDLE || fs.depthSet == VK_NULL_HANDLE) {
                 setError(err, "VkChunkRenderer: 描述符 set 分配失败");
                 break;
             }
@@ -158,6 +170,8 @@ bool VkChunkRenderer::initialize(VkTextureMgr* textures, const std::vector<VkFor
                       "Pipeline_ChunkGBuffer");
         setObjectName(device(), VK_OBJECT_TYPE_PIPELINE, (uint64_t)m_cullPipeline,
                       "Pipeline_FrustumCull");
+        setObjectName(device(), VK_OBJECT_TYPE_PIPELINE, (uint64_t)m_depthPipeline,
+                      "Pipeline_ChunkShadowDepth");
         setObjectName(device(), VK_OBJECT_TYPE_BUFFER, (uint64_t)m_quadVertexBuffer.buffer(),
                       "ChunkQuadVB");
         setObjectName(device(), VK_OBJECT_TYPE_BUFFER, (uint64_t)m_quadIndexBuffer.buffer(),
@@ -207,9 +221,12 @@ void VkChunkRenderer::shutdown() {
     m_uploadManager.shutdown();
     m_gbufferLayout.destroy(device());
     m_cullLayout.destroy(device());
+    m_depthLayout.destroy(device());
     m_gbufferVert.destroy();
     m_gbufferFrag.destroy();
     m_cullShader.destroy();
+    m_depthVert.destroy();
+    m_depthFrag.destroy();
     m_textures = nullptr;
 }
 
@@ -321,6 +338,7 @@ void VkChunkRenderer::destroyDescriptors() {
         m_slots[slot].frameSet = VK_NULL_HANDLE;
         m_slots[slot].sectionSet = VK_NULL_HANDLE;
         m_slots[slot].cullSet = VK_NULL_HANDLE;
+        m_slots[slot].depthSet = VK_NULL_HANDLE;
     }
 }
 
@@ -386,6 +404,50 @@ bool VkChunkRenderer::createPipelines(const std::vector<VkFormat>& colorFormats,
     m_cullPipeline = createComputePipeline(device(), m_cullLayout.pipelineLayout, m_cullShader,
                                            VK_NULL_HANDLE, err);
     if (m_cullPipeline == VK_NULL_HANDLE) return false;
+
+    // ---- CSM 阴影深度管线（无颜色附件，仅深度；lightSpaceMatrix 走 push constant）----
+    {
+        GraphicsPipelineDesc desc;
+        desc.layout = m_depthLayout.pipelineLayout;
+        desc.shaders = { &m_depthVert, &m_depthFrag };
+        desc.colorFormats.clear();
+        desc.depthFormat = depthFormat;
+
+        VkVertexInputBindingDescription bindings[2]{};
+        bindings[0].binding = 0;
+        bindings[0].stride = sizeof(ChunkFaceVertex);
+        bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        bindings[1].binding = 1;
+        bindings[1].stride = sizeof(InstanceData);
+        bindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+        desc.vertexBindings.assign(bindings, bindings + 2);
+
+        VkVertexInputAttributeDescription attrs[3]{};
+        attrs[0].location = 0;
+        attrs[0].binding = 0;
+        attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+        attrs[0].offset = static_cast<uint32_t>(offsetof(ChunkFaceVertex, position));
+        attrs[1].location = 5;
+        attrs[1].binding = 1;
+        attrs[1].format = VK_FORMAT_R32_UINT;
+        attrs[1].offset = static_cast<uint32_t>(offsetof(InstanceData, packed));
+        attrs[2].location = 7;
+        attrs[2].binding = 1;
+        attrs[2].format = VK_FORMAT_R16_UINT;
+        attrs[2].offset = static_cast<uint32_t>(offsetof(InstanceData, blockType));
+        desc.vertexAttributes.assign(attrs, attrs + 3);
+
+        desc.cullMode = VK_CULL_MODE_BACK_BIT;
+        // 光空间矩阵由 glm::lookAt/orthoRH_ZO 直接构造（不含相机投影的 Y 翻转），
+        // Vulkan 帧缓冲 Y 向下使绕序相对 GL 反转 → 受光面在此表现为 CW 正面。
+        desc.frontFace = VK_FRONT_FACE_CLOCKWISE;
+        desc.depthTestEnable = true;
+        desc.depthWriteEnable = true;
+        desc.depthCompareOp = VK_COMPARE_OP_LESS;
+
+        m_depthPipeline = createGraphicsPipeline(device(), desc, VK_NULL_HANDLE, err);
+        if (m_depthPipeline == VK_NULL_HANDLE) return false;
+    }
     return true;
 }
 
@@ -397,9 +459,13 @@ void VkChunkRenderer::destroyPipelines() {
         if (m_cullPipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device(), m_cullPipeline, nullptr);
         }
+        if (m_depthPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device(), m_depthPipeline, nullptr);
+        }
     }
     m_gbufferPipeline = VK_NULL_HANDLE;
     m_cullPipeline = VK_NULL_HANDLE;
+    m_depthPipeline = VK_NULL_HANDLE;
 }
 
 bool VkChunkRenderer::ensureHostBuffer(GpuBuffer& buffer, VkDeviceSize needed,
@@ -922,6 +988,28 @@ void VkChunkRenderer::updateSlotDescriptors(uint32_t frameSlot) {
         }
         vkUpdateDescriptorSets(device(), 3, writes, 0, nullptr);
     }
+
+    // ---- 阴影深度 set 3: sectionBases / quad table ----
+    if (fs.depthSet != VK_NULL_HANDLE) {
+        VkDescriptorBufferInfo infos[2]{};
+        infos[0].buffer = fs.sectionBases.buffer();
+        infos[0].offset = 0;
+        infos[0].range = fs.sectionBases.size();
+        infos[1].buffer = m_quadTable.buffer();
+        infos[1].offset = 0;
+        infos[1].range = m_quadTable.size();
+
+        VkWriteDescriptorSet writes[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = fs.depthSet;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(device(), 2, writes, 0, nullptr);
+    }
 }
 
 // ============================================================================
@@ -979,6 +1067,29 @@ void VkChunkRenderer::recordGBufferDraw(VkCommandBuffer cmd, uint32_t frameSlot)
                             m_gbufferLayout.pipelineLayout, 2, 1, &m_textureSet, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             m_gbufferLayout.pipelineLayout, 3, 1, &fs.sectionSet, 0, nullptr);
+
+    const VkBuffer vertexBuffers[2] = { m_quadVertexBuffer.buffer(), m_arena.buffer() };
+    const VkDeviceSize offsets[2] = { 0, 0 };
+    vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
+    vkCmdBindIndexBuffer(cmd, m_quadIndexBuffer.buffer(), 0, VK_INDEX_TYPE_UINT32);
+
+    vkCmdDrawIndexedIndirect(cmd, fs.indirect.buffer(), 0,
+                             static_cast<uint32_t>(m_fullCommands.size()),
+                             sizeof(ChunkDrawCommand));
+    cmdEndLabel(cmd);
+}
+
+void VkChunkRenderer::recordDepthDraw(VkCommandBuffer cmd, uint32_t frameSlot,
+                                      const glm::mat4& lightSpaceMatrix) {
+    if (!m_initialized || m_fullCommands.empty() || m_depthPipeline == VK_NULL_HANDLE) return;
+    FrameSlotData& fs = m_slots[frameSlot];
+
+    cmdBeginLabel(cmd, "ChunkShadowDepth");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_depthPipeline);
+    vkCmdPushConstants(cmd, m_depthLayout.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                       sizeof(glm::mat4), &lightSpaceMatrix);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_depthLayout.pipelineLayout,
+                            3, 1, &fs.depthSet, 0, nullptr);
 
     const VkBuffer vertexBuffers[2] = { m_quadVertexBuffer.buffer(), m_arena.buffer() };
     const VkDeviceSize offsets[2] = { 0, 0 };

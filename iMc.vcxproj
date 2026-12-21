@@ -204,6 +204,8 @@
     <ClCompile Include="src\render\vk\objects\VkTextureMgr.cpp" />
     <ClCompile Include="src\render\vk\chunk\VkChunkArena.cpp" />
     <ClCompile Include="src\render\vk\chunk\VkChunkRenderer.cpp" />
+    <ClCompile Include="src\render\vk\passes\VkAoPass.cpp" />
+    <ClCompile Include="src\render\vk\passes\VkShadowPass.cpp" />
     <ClCompile Include="src\render\ui\UIRenderer.cpp" />
     <ClCompile Include="src\render\model\PlayerModelRenderer.cpp" />
     <ClCompile Include="src\render\chunk\ChunkRenderer.cpp" />
@@ -289,6 +291,8 @@
     <ClInclude Include="src\render\vk\objects\VkTextureMgr.h" />
     <ClInclude Include="src\render\vk\chunk\VkChunkArena.h" />
     <ClInclude Include="src\render\vk\chunk\VkChunkRenderer.h" />
+    <ClInclude Include="src\render\vk\passes\VkAoPass.h" />
+    <ClInclude Include="src\render\vk\passes\VkShadowPass.h" />
     <ClInclude Include="src\render\vk\util\VkProjection.h" />
     <ClInclude Include="src\render\vk\util\VkValidationCollector.h" />
     <ClInclude Include="src\render\gl\ShaderOptions.h" />

@@ -81,6 +81,10 @@ public:
     // 录制区块 G-Buffer 绘制（在 dynamic rendering 内、viewport/scissor 已设置后调用）。
     void recordGBufferDraw(VkCommandBuffer cmd, uint32_t frameSlot);
 
+    // 录制 CSM 阴影深度绘制（在 dynamic rendering 深度 pass 内、viewport/scissor 已设置后调用）。
+    // 复用本帧槽的 indirect 命令与已上传 arena 实例数据；lightSpaceMatrix 走 push constant。
+    void recordDepthDraw(VkCommandBuffer cmd, uint32_t frameSlot, const glm::mat4& lightSpaceMatrix);
+
     int getVisibleInstanceCount() const { return m_visibleInstanceCount; } // CPU 预剔除总数
     int getDrawCommandCount() const { return static_cast<int>(m_fullCommands.size()); }
     VkBuffer arenaBuffer() const { return m_arena.buffer(); }
@@ -113,6 +117,7 @@ private:
         VkDescriptorSet frameSet = VK_NULL_HANDLE;   // set 0
         VkDescriptorSet sectionSet = VK_NULL_HANDLE; // set 3
         VkDescriptorSet cullSet = VK_NULL_HANDLE;    // compute set 0
+        VkDescriptorSet depthSet = VK_NULL_HANDLE;   // CSM 深度 pass set 3
         std::vector<InstanceData> stagedInstances;
         std::vector<VkBufferCopy> copies;
     };
@@ -162,10 +167,14 @@ private:
     ShaderModule m_gbufferVert;
     ShaderModule m_gbufferFrag;
     ShaderModule m_cullShader;
+    ShaderModule m_depthVert;
+    ShaderModule m_depthFrag;
     ReflectedLayout m_gbufferLayout;
     ReflectedLayout m_cullLayout;
+    ReflectedLayout m_depthLayout;
     VkPipeline m_gbufferPipeline = VK_NULL_HANDLE;
     VkPipeline m_cullPipeline = VK_NULL_HANDLE;
+    VkPipeline m_depthPipeline = VK_NULL_HANDLE;
 
     // 静态几何/数据
     GpuBuffer m_quadVertexBuffer;

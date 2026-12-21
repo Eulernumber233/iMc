@@ -7,11 +7,13 @@
 #include "objects/VkTextureMgr.h"
 #include "../../RuntimeConfig.h"
 #include "../../Camera.h"
+#include "../../debug/Profiler.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cmath>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -59,6 +61,35 @@ static_assert(sizeof(LightingUniforms) == 464,
 
 void setError(std::string* err, const std::string& msg) {
     if (err) *err = msg;
+}
+
+// IEEE 754 binary16 → float（R16F 读回用）
+float halfToFloat(uint16_t h) {
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x3FFu;
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            // 次正规数：归一化尾数
+            exp = 127 - 15 + 1;
+            while ((mant & 0x400u) == 0) {
+                mant <<= 1;
+                --exp;
+            }
+            mant &= 0x3FFu;
+            bits = sign | (exp << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
 }
 
 // 把 4 字节/像素的读回缓冲（BGRA 或 RGBA）写成二进制 PPM (P6)
@@ -151,6 +182,40 @@ bool VkRenderSystem::initialize(GLFWwindow* window, std::string* err) {
         if (!createFrameData(err)) break;
         if (!m_uploadManager.init(err)) break;
 
+        // 可选 GPU 时间戳诊断（IMC_VK_GPUTIME 环境变量）
+        {
+            char* envVal = nullptr;
+            size_t envLen = 0;
+            _dupenv_s(&envVal, &envLen, "IMC_VK_GPUTIME");
+            const bool wantGpuTime = (envVal != nullptr);
+            std::free(envVal);
+            if (wantGpuTime) {
+                VkPhysicalDeviceProperties props{};
+                vkGetPhysicalDeviceProperties(physicalDevice(), &props);
+                uint32_t qfCount = 0;
+                vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice(), &qfCount, nullptr);
+                std::vector<VkQueueFamilyProperties> qfProps(qfCount);
+                vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice(), &qfCount, qfProps.data());
+                const uint32_t qf = graphicsQueueFamily();
+                const bool queueSupportsTs = qf < qfCount &&
+                    qfProps[qf].timestampValidBits > 0 && props.limits.timestampPeriod > 0.0f;
+                if (queueSupportsTs) {
+                    VkQueryPoolCreateInfo qp{};
+                    qp.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                    qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                    qp.queryCount = kFrameOverlap * kGpuStampCount;
+                    if (vkCreateQueryPool(device(), &qp, nullptr, &m_gpuQueryPool) == VK_SUCCESS) {
+                        m_gpuTimestampPeriod = props.limits.timestampPeriod;
+                        m_gpuTiming = true;
+                        for (int i = 0; i < kFrameOverlap; ++i) m_gpuStampValid[i] = false;
+                        for (int i = 0; i < kGpuStampCount - 1; ++i) m_gpuStampAccum[i] = 0.0;
+                        m_gpuStampFrames = 0;
+                        std::cout << "[Vulkan] GPU 时间戳诊断已开启（IMC_VK_GPUTIME）" << std::endl;
+                    }
+                }
+            }
+        }
+
         if (!m_lightingVert.init(device(), "shader/spv/deferred_lighting.vert.spv",
                                  VK_SHADER_STAGE_VERTEX_BIT, err)) break;
         if (!m_lightingFrag.init(device(), "shader/spv/deferred_lighting.frag.spv",
@@ -160,6 +225,25 @@ bool VkRenderSystem::initialize(GLFWwindow* window, std::string* err) {
 
         if (!createDescriptorResources(err)) break;
         if (!createGBufferTargets(err)) break;
+
+        // AO 管线（Step 5）：HBAO + 时域累积 + 模糊；输入描述符随后绑定 G-Buffer 视图
+        if (!m_aoPass.initialize(&m_uploadManager, m_swapchain.extent(), err)) break;
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_aoPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
+                                         m_gBuffer[slot].color[1].view());
+        }
+
+        // 阴影管线（Step 6.1）：CSM 深度 + PCSS 可见度 + 时域累积（与 AO 共用蓝噪声）
+        if (!m_shadowPass.initialize(&m_uploadManager, m_swapchain.extent(),
+                                     m_aoPass.blueNoiseView(), m_aoPass.blueNoiseSampler(),
+                                     err)) {
+            break;
+        }
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_shadowPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
+                                             m_gBuffer[slot].color[1].view());
+        }
+
         if (!createPipelines(err)) break;
 
         // 真实区块渲染器（Step 3）：方块纹理数组来自持久上下文的 VkTextureMgr
@@ -198,8 +282,16 @@ void VkRenderSystem::shutdown() {
     }
     destroyPipelines();
     m_chunkRenderer.shutdown();
+    m_shadowPass.shutdown();
+    m_aoPass.shutdown();
     destroyDescriptorResources();
     if (isContextInitialized()) {
+        if (m_gpuQueryPool != VK_NULL_HANDLE) {
+            vkDestroyQueryPool(device(), m_gpuQueryPool, nullptr);
+            m_gpuQueryPool = VK_NULL_HANDLE;
+        }
+        m_gpuTiming = false;
+        for (int i = 0; i < kFrameOverlap; ++i) m_gpuStampValid[i] = false;
         m_lightingVert.destroy();
         m_lightingFrag.destroy();
         m_lightingLayout.destroy(device());
@@ -217,6 +309,9 @@ void VkRenderSystem::shutdown() {
     m_initialized = false;
     m_frameSlot = 0;
     m_presentedFrames = 0;
+    m_frameIndex = 0;
+    m_lastRenderedSlot = 0;
+    m_hasRenderedFrame = false;
     m_pendingPresent = false;
 }
 
@@ -305,6 +400,13 @@ bool VkRenderSystem::createFrameData(std::string* err) {
             setError(err, "vkCreateFence 失败");
             return false;
         }
+
+        // AO 时域历史跨帧同步信号量（初始未信号）
+        if (vkCreateSemaphore(dev, &semInfo, nullptr, &f.aoHistory) != VK_SUCCESS) {
+            setError(err, "vkCreateSemaphore(aoHistory) 失败");
+            return false;
+        }
+        f.aoHistorySignaled = false;
     }
     return true;
 }
@@ -321,6 +423,11 @@ void VkRenderSystem::destroyFrameData() {
             vkDestroySemaphore(dev, f.imageAvailable, nullptr);
             f.imageAvailable = VK_NULL_HANDLE;
         }
+        if (f.aoHistory != VK_NULL_HANDLE) {
+            vkDestroySemaphore(dev, f.aoHistory, nullptr);
+            f.aoHistory = VK_NULL_HANDLE;
+        }
+        f.aoHistorySignaled = false;
         if (f.pool != VK_NULL_HANDLE) {
             vkDestroyCommandPool(dev, f.pool, nullptr);
             f.pool = VK_NULL_HANDLE;
@@ -409,6 +516,12 @@ bool VkRenderSystem::createDescriptorResources(std::string* err) {
     m_gBufferSampler = createSampler(samplerDesc, err);
     if (m_gBufferSampler == VK_NULL_HANDLE) return false;
 
+    SamplerDesc linearDesc = samplerDesc;
+    linearDesc.magFilter = VK_FILTER_LINEAR;
+    linearDesc.minFilter = VK_FILTER_LINEAR;
+    m_linearClampSampler = createSampler(linearDesc, err);
+    if (m_linearClampSampler == VK_NULL_HANDLE) return false;
+
     if (!buildReflectedLayout(dev, { &m_lightingVert, &m_lightingFrag },
                               &m_lightingLayout, err)) {
         destroyDescriptorResources();
@@ -482,6 +595,10 @@ void VkRenderSystem::destroyDescriptorResources() {
             vkDestroySampler(device(), m_gBufferSampler, nullptr);
             m_gBufferSampler = VK_NULL_HANDLE;
         }
+        if (m_linearClampSampler != VK_NULL_HANDLE) {
+            vkDestroySampler(device(), m_linearClampSampler, nullptr);
+            m_linearClampSampler = VK_NULL_HANDLE;
+        }
         m_lightingLayout.destroy(device());
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_lightingUniforms[slot].destroy();
@@ -489,6 +606,7 @@ void VkRenderSystem::destroyDescriptorResources() {
         m_fallbackWhite.destroy();
     } else {
         m_gBufferSampler = VK_NULL_HANDLE;
+        m_linearClampSampler = VK_NULL_HANDLE;
         m_lightingLayout = ReflectedLayout{};
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_lightingUniforms[slot] = GpuBuffer{};
@@ -555,13 +673,19 @@ bool VkRenderSystem::updateLightingDescriptorSets(std::string* err) {
 
         // set 1: gDepth, gNormal, gAlbedo, gProperties, aoTex, shadowVisibility
         {
+            const VkImageView aoView = m_aoPass.isInitialized()
+                ? m_aoPass.blurView(slot) : m_fallbackWhite.view();
+            const VkImageView shadowView =
+                (m_shadowPass.isInitialized() && m_shadowPass.lightingInputView(slot) != VK_NULL_HANDLE)
+                    ? m_shadowPass.lightingInputView(slot) : m_fallbackWhite.view();
             VkImageView views[6] = {
                 gb.depth.view(), gb.color[1].view(), gb.color[2].view(),
-                gb.color[3].view(), m_fallbackWhite.view(), m_fallbackWhite.view()
+                gb.color[3].view(), aoView, shadowView
             };
             VkDescriptorImageInfo imageInfos[6]{};
             for (uint32_t i = 0; i < 6; ++i) {
-                imageInfos[i].sampler = m_gBufferSampler;
+                imageInfos[i].sampler = (i == 5 && m_linearClampSampler != VK_NULL_HANDLE)
+                    ? m_linearClampSampler : m_gBufferSampler;
                 imageInfos[i].imageView = views[i];
                 imageInfos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             }
@@ -581,6 +705,26 @@ bool VkRenderSystem::updateLightingDescriptorSets(std::string* err) {
     // set 3: 块光照 SSBO
     updateLightingLightSets();
     return true;
+}
+
+void VkRenderSystem::updateLightingShadowBinding(uint32_t frameSlot) {
+    if (!m_shadowPass.isInitialized() || m_lightingSet1[frameSlot] == VK_NULL_HANDLE) return;
+    const VkImageView view = m_shadowPass.lightingInputView(frameSlot);
+    if (view == VK_NULL_HANDLE) return;
+    VkDescriptorImageInfo info{};
+    info.sampler = (m_linearClampSampler != VK_NULL_HANDLE) ? m_linearClampSampler
+                                                             : m_gBufferSampler;
+    info.imageView = view;
+    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    VkWriteDescriptorSet w{};
+    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w.dstSet = m_lightingSet1[frameSlot];
+    w.dstBinding = 5;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &info;
+    vkUpdateDescriptorSets(device(), 1, &w, 0, nullptr);
 }
 
 // ============================================================================
@@ -636,6 +780,20 @@ bool VkRenderSystem::recreateSwapchain(std::string* err) {
 
     destroyGBufferTargets();
     if (!createGBufferTargets(err)) return false;
+    if (m_aoPass.isInitialized()) {
+        if (!m_aoPass.resize(m_swapchain.extent(), err)) return false;
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_aoPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
+                                         m_gBuffer[slot].color[1].view());
+        }
+    }
+    if (m_shadowPass.isInitialized()) {
+        if (!m_shadowPass.resize(m_swapchain.extent(), err)) return false;
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_shadowPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
+                                             m_gBuffer[slot].color[1].view());
+        }
+    }
     if (!updateLightingDescriptorSets(err)) return false;
 
     m_screenWidth = static_cast<int>(m_swapchain.extent().width);
@@ -655,6 +813,18 @@ bool VkRenderSystem::recreateSwapchain(std::string* err) {
 // ============================================================================
 
 void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint32_t frameSlot) {
+    auto gpuStamp = [&](int index) {
+        if (m_gpuTiming) {
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_gpuQueryPool,
+                                 static_cast<uint32_t>(frameSlot * kGpuStampCount + index));
+        }
+    };
+    if (m_gpuTiming) {
+        vkCmdResetQueryPool(cmd, m_gpuQueryPool,
+                            static_cast<uint32_t>(frameSlot * kGpuStampCount), kGpuStampCount);
+    }
+    gpuStamp(0);
+
     const VkExtent2D extent = m_swapchain.extent();
     const VkImage swapImage = m_swapchain.image(imageIndex);
     const GBufferTargets& gb = m_gBuffer[frameSlot];
@@ -675,6 +845,7 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
     cmdBeginLabel(cmd, "ChunkPrePass", kGBufferLabelColor);
     m_chunkRenderer.recordPrePass(cmd, frameSlot);
     cmdEndLabel(cmd);
+    gpuStamp(1);
 
     // 4) G-Buffer pass：动态渲染 4 颜色附件 + 深度
     cmdBeginLabel(cmd, "GBufferPass", kGBufferLabelColor);
@@ -735,6 +906,35 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
         cmdColorAttachmentToShaderRead(cmd, gb.color[c].image());
     }
     cmdDepthAttachmentToShaderRead(cmd, gb.depth.image());
+    gpuStamp(2);
+
+    // 5.5) HBAO → 时域累积 → 模糊（Step 5）：结果供延迟光照 set 1 binding 4 采样
+    static const float kAoLabelColor[4] = { 0.45f, 0.85f, 0.6f, 1.0f };
+    cmdBeginLabel(cmd, "AoPass", kAoLabelColor);
+    m_aoPass.record(cmd, frameSlot);
+    cmdEndLabel(cmd);
+    gpuStamp(3);
+
+    // 5.6) CSM 阴影深度：逐级联渲染区块 caster 到 D32 深度数组（Step 6.1）
+    static const float kShadowLabelColor[4] = { 0.85f, 0.35f, 0.35f, 1.0f };
+    if (m_shadowPass.csmDepthNeedsRender()) {
+        cmdBeginLabel(cmd, "CsmShadowDepth", kShadowLabelColor);
+        m_shadowPass.recordCsmDepthBegin(cmd);
+        for (int i = 0; i < m_shadowPass.activeCascadeCount(); ++i) {
+            m_shadowPass.recordCascadeDepthBegin(cmd, i);
+            m_chunkRenderer.recordDepthDraw(cmd, frameSlot, m_shadowPass.cascadeMatrix(i));
+            m_shadowPass.recordCascadeDepthEnd(cmd);
+        }
+        m_shadowPass.recordCsmDepthEnd(cmd);
+        cmdEndLabel(cmd);
+    }
+    gpuStamp(4);
+
+    // 5.7) 阴影可见度（PCSS）+ 时域累积：结果供延迟光照 set 1 binding 5 采样
+    cmdBeginLabel(cmd, "ShadowVisibility", kShadowLabelColor);
+    m_shadowPass.recordVisibilityAndAccumulate(cmd, frameSlot);
+    cmdEndLabel(cmd);
+    gpuStamp(5);
 
     // 6) 延迟光照 pass：全屏三角形读取 G-Buffer，输出到交换链图像
     cmdBeginLabel(cmd, "LightingPass", kLightingLabelColor);
@@ -779,6 +979,7 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
 
     vkCmdEndRendering(cmd);
     cmdEndLabel(cmd);
+    gpuStamp(6);
 
     // 7) 把最终画面拷到 m_lastFrame（供测试台 capturePassToPPM("final") 读回），再转 PRESENT
     cmdColorAttachmentToTransferSrc(cmd, swapImage);
@@ -814,6 +1015,7 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
     }
 
     cmdTransferSrcToPresent(cmd, swapImage);
+    gpuStamp(7);
 }
 
 // ============================================================================
@@ -829,6 +1031,7 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
                             NetManager* /*netManager*/,
                             DroppedItemManager* /*droppedItems*/) {
     if (!m_initialized) return;
+    PROFILE_SCOPE("VkRenderSystem::render");
     m_pendingPresent = false;
 
     moveDirLight(deltaTime);
@@ -850,7 +1053,43 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     }
 
     FrameData& frame = m_frames[m_frameSlot];
-    vkWaitForFences(device(), 1, &frame.inFlightFence, VK_TRUE, UINT64_MAX);
+    {
+        PROFILE_SCOPE("vk.waitSlotFence");
+        vkWaitForFences(device(), 1, &frame.inFlightFence, VK_TRUE, UINT64_MAX);
+    }
+
+    // GPU 时间戳诊断：读取该帧槽上一帧的结果并每 60 帧打印一次各 pass 平均耗时（微秒）
+    if (m_gpuTiming && m_gpuStampValid[m_frameSlot]) {
+        uint64_t data[kGpuStampCount]{};
+        const VkResult qres = vkGetQueryPoolResults(
+            device(), m_gpuQueryPool,
+            static_cast<uint32_t>(m_frameSlot * kGpuStampCount), kGpuStampCount,
+            sizeof(data), data, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+        if (qres == VK_SUCCESS) {
+            for (int i = 0; i + 1 < kGpuStampCount; ++i) {
+                const double dtUs =
+                    static_cast<double>(data[i + 1] - data[i]) * m_gpuTimestampPeriod / 1000.0;
+                m_gpuStampAccum[i] += dtUs;
+            }
+            ++m_gpuStampFrames;
+            if (m_gpuStampFrames >= 60) {
+                static const char* kNames[kGpuStampCount - 1] = {
+                    "pre", "gbuffer", "ao", "csmDepth", "shadowVis", "lighting", "tail"
+                };
+                std::cout << "[VkGpuTime] avg us over " << m_gpuStampFrames << " frames:";
+                double total = 0.0;
+                for (int i = 0; i + 1 < kGpuStampCount; ++i) {
+                    const double avg = m_gpuStampAccum[i] / m_gpuStampFrames;
+                    total += avg;
+                    std::cout << " " << kNames[i] << "=" << static_cast<int>(avg + 0.5);
+                    m_gpuStampAccum[i] = 0.0;
+                }
+                std::cout << " total=" << static_cast<int>(total + 0.5) << std::endl;
+                m_gpuStampFrames = 0;
+            }
+        }
+        m_gpuStampValid[m_frameSlot] = false;
+    }
 
     // 组装每帧全局常量（Vulkan 投影：perspectiveRH_ZO + Y 翻转，见 VkProjection.h）
     const float aspect = static_cast<float>(m_swapchain.extent().width) /
@@ -877,11 +1116,15 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     // 光照 SSBO 需要更新时会写共享的 host-visible 缓冲：先等待另一帧槽完成
     const uint32_t otherSlot = (m_frameSlot + 1) % kFrameOverlap;
     if (m_chunkRenderer.lightBuffersNeedUpdate(chunkManager)) {
+        PROFILE_SCOPE("vk.waitOtherSlotLight");
         vkWaitForFences(device(), 1, &m_frames[otherSlot].inFlightFence, VK_TRUE, UINT64_MAX);
     }
 
     // CPU 同步：上传脏 section、重建 draw list、写本帧 host 缓冲
-    m_chunkRenderer.sync(chunkManager, m_frameSlot, globals);
+    {
+        PROFILE_SCOPE("vk.chunkSync");
+        m_chunkRenderer.sync(chunkManager, m_frameSlot, globals);
+    }
 
     // 光照缓冲扩容后更新 set 3 描述符（此时两个帧槽均已空闲）
     if (m_chunkRenderer.lightBufferGeneration() != m_lastLightBufferGen) {
@@ -891,6 +1134,7 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
 
     // 若本帧要写共享 arena VBO，需等待另一在途帧槽完成（避免 GPU 读到半更新数据）
     if (m_chunkRenderer.needsExclusiveGpuAccess()) {
+        PROFILE_SCOPE("vk.waitOtherSlotArena");
         vkWaitForFences(device(), 1, &m_frames[otherSlot].inFlightFence, VK_TRUE, UINT64_MAX);
     }
 
@@ -930,9 +1174,13 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     }
 
     uint32_t imageIndex = 0;
-    VkResult acquireRes = vkAcquireNextImageKHR(device(), m_swapchain.handle(), UINT64_MAX,
-                                                frame.imageAvailable, VK_NULL_HANDLE,
-                                                &imageIndex);
+    VkResult acquireRes;
+    {
+        PROFILE_SCOPE("vk.acquire");
+        acquireRes = vkAcquireNextImageKHR(device(), m_swapchain.handle(), UINT64_MAX,
+                                           frame.imageAvailable, VK_NULL_HANDLE,
+                                           &imageIndex);
+    }
     if (acquireRes == VK_ERROR_OUT_OF_DATE_KHR) {
         vkDeviceWaitIdle(device());
         std::string err;
@@ -949,43 +1197,101 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     vkResetFences(device(), 1, &frame.inFlightFence);
     vkResetCommandBuffer(frame.cmd, 0);
 
-    VkCommandBufferBeginInfo beginInfo{};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(frame.cmd, &beginInfo);
-    recordFrame(frame.cmd, imageIndex, m_frameSlot);
-    vkEndCommandBuffer(frame.cmd);
+    // AO 每帧 CPU 状态：写本帧槽参数 UBO、更新累积历史/模糊输入描述符
+    // （G-Buffer 深度/法线写入的投影当前未抖动，直接用 vulkanProj）
+    {
+        PROFILE_SCOPE("vk.passBegin");
+        m_aoPass.beginFrame(m_frameSlot, view, vulkanProj, globals.viewProj, m_frameIndex);
+
+        // 阴影每帧 CPU 状态：级联矩阵（含夜晚冻结）、PCSS 参数、描述符
+        m_shadowPass.beginFrame(m_frameSlot, view, vulkanProj, globals.viewProj, m_frameIndex,
+                                m_lightDirection, m_sunIntensity);
+        // 延迟光照 set 1 binding 5 随时间域 ping-pong 切换视图
+        updateLightingShadowBinding(m_frameSlot);
+    }
+
+    {
+        PROFILE_SCOPE("vk.record");
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(frame.cmd, &beginInfo);
+        recordFrame(frame.cmd, imageIndex, m_frameSlot);
+        vkEndCommandBuffer(frame.cmd);
+    }
 
     VkCommandBufferSubmitInfo cmdInfo{};
     cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
     cmdInfo.commandBuffer = frame.cmd;
 
-    VkSemaphoreSubmitInfo waitInfo{};
-    waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    waitInfo.semaphore = frame.imageAvailable;
-    waitInfo.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    waitInfo.value = 1;
+    // 等待：交换链图像可用 + 上一帧 AO 历史提交完成（跨提交 ping-pong 读/写与布局同步）。
+    // 若本帧槽语义上已有陈旧未消费信号（极端失败路径），也在此一并消费后再重新发出。
+    VkSemaphoreSubmitInfo waitInfos[3]{};
+    uint32_t waitCount = 0;
+    waitInfos[waitCount].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    waitInfos[waitCount].semaphore = frame.imageAvailable;
+    waitInfos[waitCount].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    waitInfos[waitCount].value = 1;
+    ++waitCount;
 
-    VkSemaphoreSubmitInfo signalInfo{};
-    signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    signalInfo.semaphore = m_swapchain.presentSemaphore(imageIndex);
-    signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    signalInfo.value = 1;
+    FrameData& otherFrame = m_frames[otherSlot];
+    const bool consumeOtherHistory = otherFrame.aoHistorySignaled;
+    if (consumeOtherHistory) {
+        waitInfos[waitCount].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        waitInfos[waitCount].semaphore = otherFrame.aoHistory;
+        waitInfos[waitCount].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        waitInfos[waitCount].value = 1;
+        ++waitCount;
+    }
+    const bool consumeOwnStale = frame.aoHistorySignaled;
+    if (consumeOwnStale) {
+        waitInfos[waitCount].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        waitInfos[waitCount].semaphore = frame.aoHistory;
+        waitInfos[waitCount].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        waitInfos[waitCount].value = 1;
+        ++waitCount;
+    }
+
+    // 发出：present 信号量 + 本帧槽 AO 历史信号量
+    VkSemaphoreSubmitInfo signalInfos[2]{};
+    signalInfos[0].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    signalInfos[0].semaphore = m_swapchain.presentSemaphore(imageIndex);
+    signalInfos[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    signalInfos[0].value = 1;
+    signalInfos[1].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    signalInfos[1].semaphore = frame.aoHistory;
+    signalInfos[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    signalInfos[1].value = 1;
 
     VkSubmitInfo2 submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-    submit.waitSemaphoreInfoCount = 1;
-    submit.pWaitSemaphoreInfos = &waitInfo;
+    submit.waitSemaphoreInfoCount = waitCount;
+    submit.pWaitSemaphoreInfos = waitInfos;
     submit.commandBufferInfoCount = 1;
     submit.pCommandBufferInfos = &cmdInfo;
-    submit.signalSemaphoreInfoCount = 1;
-    submit.pSignalSemaphoreInfos = &signalInfo;
+    submit.signalSemaphoreInfoCount = 2;
+    submit.pSignalSemaphoreInfos = signalInfos;
 
-    VkResult submitRes = vkQueueSubmit2(graphicsQueue(), 1, &submit, frame.inFlightFence);
+    VkResult submitRes;
+    {
+        PROFILE_SCOPE("vk.submit");
+        submitRes = vkQueueSubmit2(graphicsQueue(), 1, &submit, frame.inFlightFence);
+    }
     if (submitRes != VK_SUCCESS) {
         std::cerr << "[Vulkan] vkQueueSubmit2 失败: " << submitRes << std::endl;
         return;
     }
+
+    if (consumeOtherHistory) otherFrame.aoHistorySignaled = false;
+    frame.aoHistorySignaled = true;
+
+    // 帧末推进 AO / 阴影历史状态（与 GL render() 末尾语义一致）
+    m_aoPass.endFrame(globals.viewProj);
+    m_shadowPass.endFrame(globals.viewProj);
+    ++m_frameIndex;
+    m_lastRenderedSlot = m_frameSlot;
+    m_hasRenderedFrame = true;
+    if (m_gpuTiming) m_gpuStampValid[m_frameSlot] = true;
 
     m_pendingPresent = true;
     m_pendingImageIndex = imageIndex;
@@ -1082,6 +1388,199 @@ bool VkRenderSystem::readbackImageToPPM(VkImage image, VkFormat format, VkExtent
     return written;
 }
 
+// R16F 单通道图像读回：half → float，按 GL readTextureToPPM 的 float 通道语义做
+// pow(v, 1/2.2) gamma 编码后写 PPM。读回后把图像布局恢复为 SHADER_READ_ONLY。
+bool VkRenderSystem::readbackR16FToPPM(VkImage image, VkExtent2D extent,
+                                       const std::string& path, std::string* err) {
+    if (!m_uploadManager.isInitialized()) {
+        setError(err, "上传管理器未初始化");
+        return false;
+    }
+    const VkDeviceSize bytes =
+        static_cast<VkDeviceSize>(extent.width) * extent.height * sizeof(uint16_t);
+    GpuBuffer buffer;
+    if (!buffer.create(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, err,
+                       VMA_MEMORY_USAGE_AUTO,
+                       VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, true)) {
+        return false;
+    }
+
+    const bool copied = m_uploadManager.immediateSubmit([&](VkCommandBuffer cmd) {
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_READ_BIT);
+
+        VkBufferImageCopy region{};
+        region.bufferOffset = 0;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.mipLevel = 0;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = { 0, 0, 0 };
+        region.imageExtent = { extent.width, extent.height, 1 };
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               buffer.buffer(), 1, &region);
+
+        cmdBufferBarrier(cmd, buffer.buffer(), 0, VK_WHOLE_SIZE,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+
+        // 恢复采样布局（后续仍作为延迟光照的 AO 输入）
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT);
+    }, err);
+
+    if (!copied) {
+        buffer.destroy();
+        return false;
+    }
+    buffer.invalidate(0, VK_WHOLE_SIZE);
+    const uint16_t* src = static_cast<const uint16_t*>(buffer.mapped());
+
+    std::filesystem::path outPath(path);
+    std::error_code ec;
+    if (outPath.has_parent_path()) {
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        setError(err, "无法写入截图文件: " + path);
+        buffer.destroy();
+        return false;
+    }
+    char header[64];
+    const int headerLen = std::snprintf(header, sizeof(header), "P6\n%u %u\n255\n",
+                                        extent.width, extent.height);
+    ofs.write(header, headerLen);
+
+    // Vulkan 缓冲第 0 行即画面顶部，直接顺序写出（无需 GL 那样的上下翻转）
+    std::vector<uint8_t> row(static_cast<size_t>(extent.width) * 3);
+    auto to8 = [](float v) -> uint8_t {
+        v = glm::clamp(v, 0.0f, 1.0f);
+        v = std::pow(v, 1.0f / 2.2f);
+        return static_cast<uint8_t>(v * 255.0f + 0.5f);
+    };
+    for (uint32_t y = 0; y < extent.height; ++y) {
+        const uint16_t* px = src + static_cast<size_t>(y) * extent.width;
+        for (uint32_t x = 0; x < extent.width; ++x) {
+            const uint8_t v = to8(halfToFloat(px[x]));
+            row[x * 3 + 0] = v;
+            row[x * 3 + 1] = v;
+            row[x * 3 + 2] = v;
+        }
+        ofs.write(reinterpret_cast<const char*>(row.data()),
+                  static_cast<std::streamsize>(row.size()));
+    }
+    buffer.destroy();
+    if (!ofs.good()) {
+        setError(err, "写入截图文件失败: " + path);
+        return false;
+    }
+    return true;
+}
+
+// R8 单通道图像读回：直接按 0..255 写灰阶 PPM（与 GL readTextureToPPM 的非 float 分支一致，
+// 不做 gamma）。读回后把图像布局恢复为 SHADER_READ_ONLY。
+bool VkRenderSystem::readbackR8ToPPM(VkImage image, VkExtent2D extent, const std::string& path,
+                                     std::string* err) {
+    if (!m_uploadManager.isInitialized()) {
+        setError(err, "上传管理器未初始化");
+        return false;
+    }
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(extent.width) * extent.height;
+    GpuBuffer buffer;
+    if (!buffer.create(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, err,
+                       VMA_MEMORY_USAGE_AUTO,
+                       VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, true)) {
+        return false;
+    }
+
+    const bool copied = m_uploadManager.immediateSubmit([&](VkCommandBuffer cmd) {
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_READ_BIT);
+
+        VkBufferImageCopy region{};
+        region.bufferOffset = 0;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.mipLevel = 0;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = { 0, 0, 0 };
+        region.imageExtent = { extent.width, extent.height, 1 };
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               buffer.buffer(), 1, &region);
+
+        cmdBufferBarrier(cmd, buffer.buffer(), 0, VK_WHOLE_SIZE,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT);
+    }, err);
+
+    if (!copied) {
+        buffer.destroy();
+        return false;
+    }
+    buffer.invalidate(0, VK_WHOLE_SIZE);
+    const uint8_t* src = static_cast<const uint8_t*>(buffer.mapped());
+
+    std::filesystem::path outPath(path);
+    std::error_code ec;
+    if (outPath.has_parent_path()) {
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        setError(err, "无法写入截图文件: " + path);
+        buffer.destroy();
+        return false;
+    }
+    char header[64];
+    const int headerLen = std::snprintf(header, sizeof(header), "P6\n%u %u\n255\n",
+                                        extent.width, extent.height);
+    ofs.write(header, headerLen);
+
+    std::vector<uint8_t> row(static_cast<size_t>(extent.width) * 3);
+    for (uint32_t y = 0; y < extent.height; ++y) {
+        const uint8_t* px = src + static_cast<size_t>(y) * extent.width;
+        for (uint32_t x = 0; x < extent.width; ++x) {
+            row[x * 3 + 0] = px[x];
+            row[x * 3 + 1] = px[x];
+            row[x * 3 + 2] = px[x];
+        }
+        ofs.write(reinterpret_cast<const char*>(row.data()),
+                  static_cast<std::streamsize>(row.size()));
+    }
+    buffer.destroy();
+    if (!ofs.good()) {
+        setError(err, "写入截图文件失败: " + path);
+        return false;
+    }
+    return true;
+}
+
 #if IMC_TEST_HARNESS
 bool VkRenderSystem::capturePassToPPM(const std::string& pass, const std::string& path,
                                       std::string* err) {
@@ -1093,8 +1592,32 @@ bool VkRenderSystem::capturePassToPPM(const std::string& pass, const std::string
         return readbackImageToPPM(m_lastFrame.image(), m_swapchain.format(),
                                   m_swapchain.extent(), true, path, err);
     }
+    if (pass == "ao") {
+        if (!m_hasRenderedFrame || !m_aoPass.isInitialized()) {
+            setError(err, "Vulkan 尚无已渲染帧可读回 AO");
+            return false;
+        }
+        GpuImage& blur = m_aoPass.blurImage(m_lastRenderedSlot);
+        if (!blur.valid()) {
+            setError(err, "Vulkan AO 模糊输出目标不可用");
+            return false;
+        }
+        return readbackR16FToPPM(blur.image(), m_swapchain.extent(), path, err);
+    }
+    if (pass == "shadowvis") {
+        if (!m_hasRenderedFrame || !m_shadowPass.isInitialized()) {
+            setError(err, "Vulkan 尚无已渲染帧可读回 shadowvis");
+            return false;
+        }
+        GpuImage& vis = m_shadowPass.visibilityImage(m_lastRenderedSlot);
+        if (!vis.valid()) {
+            setError(err, "Vulkan 阴影可见度目标不可用");
+            return false;
+        }
+        return readbackR8ToPPM(vis.image(), m_swapchain.extent(), path, err);
+    }
     setError(err, "Vulkan 后端尚未实现该 pass 的读回: " + pass +
-                      "（当前仅支持 final；其余 pass 在 Step 4-10 补齐）");
+                      "（当前支持 final / ao / shadowvis；其余 pass 在 Step 7-10 补齐）");
     return false;
 }
 #endif
