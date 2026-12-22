@@ -52,6 +52,7 @@ public:
 
     // 获取渲染系统
     RenderSystem* getRenderSystem() const { return m_renderSystem; }
+    DroppedItemManager* getDroppedItemManager() const { return m_droppedItems.get(); }
 
     // 获取网络管理器
     NetManager* getNetManager() const { return m_netManager.get(); }

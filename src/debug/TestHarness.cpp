@@ -19,6 +19,8 @@
 #include "../chunk/ChunkManager.h"
 #include "../chunk/BlockType.h"
 #include "../RuntimeConfig.h"
+#include "../item/ItemRegistry.h"
+#include "../item/DroppedItem.h"
 #include "Profiler.h"
 
 #include <json/json.h>
@@ -579,6 +581,34 @@ std::string TestHarness::handleCommand(const std::string& line) {
             return makeResponse(id, r);
         }
 
+        if (name == "player.third_person") {
+            if (!p) return makeError(id, "player unavailable");
+            const bool en = jsonBool(cmd, "enabled", true);
+            if (p->isThirdPerson() != en) p->toggleThirdPerson();
+            Json::Value r;
+            r["third_person"] = p->isThirdPerson();
+            return makeResponse(id, r);
+        }
+
+        if (name == "dropped.spawn") {
+            if (!p) return makeError(id, "player unavailable");
+            std::string itemId = jsonString(cmd, "item", "stone");
+            const ItemDefinition* def = ItemRegistry::instance().get(itemId);
+            if (!def) return makeError(id, "unknown item: " + itemId);
+            ItemStack st;
+            st.def = def;
+            st.count = std::max(1, jsonInt(cmd, "count", 1));
+            glm::vec3 pos = cmd.isMember("pos") ? jsonVec3(cmd["pos"])
+                                                : p->getPosition() + glm::vec3(0.0f, 0.0f, 2.0f);
+            glm::vec3 vel = cmd.isMember("vel") ? jsonVec3(cmd["vel"]) : glm::vec3(0.0f);
+            DroppedItemManager* mgr = m_world->getDroppedItemManager();
+            if (!mgr) return makeError(id, "dropped item manager unavailable");
+            mgr->spawn(st, pos, vel);
+            Json::Value r;
+            r["count"] = (int)mgr->count();
+            return makeResponse(id, r);
+        }
+
         if (name == "wait") {
             int frames = std::max(0, jsonInt(cmd, "frames", 1));
             if (frames == 0) {
@@ -840,6 +870,28 @@ std::string TestHarness::handleCommand(const std::string& line) {
                     }
             Json::Value r;
             r["count"] = count;
+            return makeResponse(id, r);
+        }
+
+        if (name == "particles.weather") {
+            if (!rs) return makeError(id, "render system unavailable");
+            rs->toggleWeather();
+            Json::Value r;
+            r["count"] = rs->getParticleCount();
+            return makeResponse(id, r);
+        }
+
+        if (name == "particles.debris") {
+            if (!rs) return makeError(id, "render system unavailable");
+            glm::vec3 pos = cmd.isMember("pos") ? jsonVec3(cmd["pos"])
+                                                : (p ? p->getPosition() + glm::vec3(0.0f, 0.0f, 2.0f)
+                                                     : glm::vec3(0.0f));
+            bool typeOk = false;
+            BlockType t = parseBlockType(cmd.isMember("type") ? cmd["type"].asString() : "stone", typeOk);
+            if (!typeOk) t = BLOCK_STONE;
+            rs->emitBlockDebris(pos, t, jsonInt(cmd, "count", 50));
+            Json::Value r;
+            r["count"] = rs->getParticleCount();
             return makeResponse(id, r);
         }
 

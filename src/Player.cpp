@@ -79,6 +79,7 @@ void Player::initialize(UIManager& uiManager, const std::string& skinPath) {
     m_uiManager->addComponent(m_inventoryUI);
 
     // 创建并加载玩家模型（CPU 几何在 PlayerModel，GPU 资源在 PlayerModelRenderer）
+    m_skinPath = skinPath;
     m_model = std::make_unique<PlayerModel>();
     if (!m_model->initialize()) {
         std::cerr << "Player: Failed to initialize PlayerModel" << std::endl;

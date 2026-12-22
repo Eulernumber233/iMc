@@ -8,6 +8,11 @@
 #include "../../RuntimeConfig.h"
 #include "../../Camera.h"
 #include "../../debug/Profiler.h"
+#include "../../collision/PhysicsConstants.h"
+#include "../../Player.h"
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+#include "../debug/TestLights.h"
+#endif
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -61,6 +66,26 @@ static_assert(sizeof(LightingUniforms) == 464,
 
 void setError(std::string* err, const std::string& msg) {
     if (err) *err = msg;
+}
+
+// Halton 低差异序列：base 进制的 radical inverse
+float haltonRadicalInverse(unsigned i, unsigned base) {
+    float f = 1.0f, r = 0.0f;
+    while (i > 0) {
+        f /= static_cast<float>(base);
+        r += f * static_cast<float>(i % base);
+        i /= base;
+    }
+    return r;
+}
+
+// Halton(2,3) 亚像素抖动，返回 NDC 单位偏移（与 GL GlRenderSystem::haltonJitterNDC 一致）
+glm::vec2 haltonJitterNDC(unsigned frameIndex, int w, int h) {
+    const unsigned kSeqLen = 8;
+    const unsigned idx = (frameIndex % kSeqLen) + 1;
+    const float jx = haltonRadicalInverse(idx, 2) - 0.5f;
+    const float jy = haltonRadicalInverse(idx, 3) - 0.5f;
+    return glm::vec2(jx * 2.0f / static_cast<float>(w), jy * 2.0f / static_cast<float>(h));
 }
 
 // IEEE 754 binary16 → float（R16F 读回用）
@@ -244,6 +269,43 @@ bool VkRenderSystem::initialize(GLFWwindow* window, std::string* err) {
                                              m_gBuffer[slot].color[1].view());
         }
 
+        // VSM 虚拟阴影（Step 6.2）：GPU 页标记 + 逐页深度 + PCSS 可见度
+        if (!m_vsm.initialize(&m_uploadManager, m_swapchain.extent(),
+                              m_aoPass.blueNoiseView(), m_aoPass.blueNoiseSampler(), err)) {
+            break;
+        }
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_vsm.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
+                                      m_gBuffer[slot].color[1].view());
+        }
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+        m_shadowDebugCtx.runtime = &RuntimeConfig::getMutable();
+        m_testLights = std::make_unique<TestLightScene>();
+        if (!m_testLights->initializeDataOnly()) {
+            setError(err, "VkRenderSystem: TestLightScene 数据初始化失败");
+            break;
+        }
+        m_shadowDebugCtx.testLights = m_testLights.get();
+#endif
+
+        // TAA / 合成（Step 7）：composite RGBA16F + 历史 ping-pong + 输出到交换链
+        if (!m_taaPass.initialize(&m_uploadManager, m_swapchain.extent(),
+                                  m_swapchain.format(), err)) {
+            break;
+        }
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_taaPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view());
+        }
+
+        // 正向渲染器（Step 8）：模型/物品/掉落物/描边/测试灯光/方块图标
+        if (!m_forwardRenderer.initialize(&m_uploadManager, m_swapchain.extent(),
+                                          m_swapchain.format(), m_shadowPass.csmDepthView(),
+                                          m_shadowPass.shadowMapSampler(),
+                                          m_aoPass.blueNoiseView(),
+                                          m_aoPass.blueNoiseSampler(), err)) {
+            break;
+        }
+
         if (!createPipelines(err)) break;
 
         // 真实区块渲染器（Step 3）：方块纹理数组来自持久上下文的 VkTextureMgr
@@ -281,9 +343,16 @@ void VkRenderSystem::shutdown() {
         vkDeviceWaitIdle(device());
     }
     destroyPipelines();
+    m_forwardRenderer.shutdown();
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+    m_testLights.reset();
+#endif
+    m_vsm.shutdown();
+    m_vsmActiveThisFrame = false;
     m_chunkRenderer.shutdown();
     m_shadowPass.shutdown();
     m_aoPass.shutdown();
+    m_taaPass.shutdown();
     destroyDescriptorResources();
     if (isContextInitialized()) {
         if (m_gpuQueryPool != VK_NULL_HANDLE) {
@@ -738,7 +807,8 @@ bool VkRenderSystem::createPipelines(std::string* err) {
     GraphicsPipelineDesc desc;
     desc.layout = m_lightingLayout.pipelineLayout;
     desc.shaders = { &m_lightingVert, &m_lightingFrag };
-    desc.colorFormats = { m_swapchain.format() };
+    // 输出到 composite 颜色目标（RGBA16F，对齐 GL lightingFBO/compositeColor）
+    desc.colorFormats = { VkTaaPass::kCompositeFormat };
     desc.depthFormat = VK_FORMAT_UNDEFINED;
     desc.cullMode = VK_CULL_MODE_NONE;
     desc.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
@@ -753,7 +823,7 @@ bool VkRenderSystem::createPipelines(std::string* err) {
     }
     setObjectName(dev, VK_OBJECT_TYPE_PIPELINE, (uint64_t)m_lightingPipeline,
                   "Pipeline_Lighting");
-    m_lightingPipelineFormat = m_swapchain.format();
+    m_lightingPipelineFormat = VkTaaPass::kCompositeFormat;
     return true;
 }
 
@@ -794,6 +864,23 @@ bool VkRenderSystem::recreateSwapchain(std::string* err) {
                                              m_gBuffer[slot].color[1].view());
         }
     }
+    if (m_vsm.isInitialized()) {
+        if (!m_vsm.resize(m_swapchain.extent(), err)) return false;
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_vsm.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
+                                      m_gBuffer[slot].color[1].view());
+        }
+    }
+    if (m_taaPass.isInitialized()) {
+        if (!m_taaPass.resize(m_swapchain.extent(), m_swapchain.format(), err)) return false;
+        for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+            m_taaPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view());
+        }
+    }
+    if (m_forwardRenderer.isInitialized()) {
+        if (!m_forwardRenderer.resize(m_swapchain.extent(), m_swapchain.format(), err))
+            return false;
+    }
     if (!updateLightingDescriptorSets(err)) return false;
 
     m_screenWidth = static_cast<int>(m_swapchain.extent().width);
@@ -832,9 +919,7 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
     static const float kGBufferLabelColor[4] = { 0.2f, 0.6f, 0.9f, 1.0f };
     static const float kLightingLabelColor[4] = { 0.9f, 0.7f, 0.2f, 1.0f };
 
-    // 1) 交换链图像：UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL
-    cmdTransitionToColorAttachment(cmd, swapImage, VK_IMAGE_LAYOUT_UNDEFINED);
-
+    // 1) 交换链图像布局转换延后到 TAA/拷贝 pass 前（光照先写到 composite 目标）
     // 2) G-Buffer 图像：UNDEFINED -> 附件布局（每帧丢弃旧内容）
     for (uint32_t c = 0; c < kGBufferColorCount; ++c) {
         cmdTransitionToColorAttachment(cmd, gb.color[c].image(), VK_IMAGE_LAYOUT_UNDEFINED);
@@ -915,33 +1000,56 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
     cmdEndLabel(cmd);
     gpuStamp(3);
 
-    // 5.6) CSM 阴影深度：逐级联渲染区块 caster 到 D32 深度数组（Step 6.1）
+    // 5.6) 阴影深度 / 可见度：CSM 或 VSM（shadow_mode 运行时切换）
     static const float kShadowLabelColor[4] = { 0.85f, 0.35f, 0.35f, 1.0f };
-    if (m_shadowPass.csmDepthNeedsRender()) {
-        cmdBeginLabel(cmd, "CsmShadowDepth", kShadowLabelColor);
-        m_shadowPass.recordCsmDepthBegin(cmd);
-        for (int i = 0; i < m_shadowPass.activeCascadeCount(); ++i) {
-            m_shadowPass.recordCascadeDepthBegin(cmd, i);
-            m_chunkRenderer.recordDepthDraw(cmd, frameSlot, m_shadowPass.cascadeMatrix(i));
-            m_shadowPass.recordCascadeDepthEnd(cmd);
-        }
-        m_shadowPass.recordCsmDepthEnd(cmd);
+    if (m_vsmActiveThisFrame) {
+        // VSM：GPU 页标记 → 脏页深度渲染 → 可见度（写入 shadowPass 本帧槽单帧可见度图）
+        cmdBeginLabel(cmd, "VsmShadow", kShadowLabelColor);
+        m_vsm.recordMarkPass(cmd, frameSlot);
+        m_vsm.recordPageDepth(cmd, frameSlot, m_chunkRenderer);
+        m_vsm.recordVisibility(cmd, frameSlot,
+                               m_shadowPass.visibilityImageView(frameSlot),
+                               m_shadowPass.visibilityView(frameSlot));
         cmdEndLabel(cmd);
+        gpuStamp(4);
+
+        // 阴影时域累积（下游与 CSM 完全一致）
+        cmdBeginLabel(cmd, "ShadowVisibility", kShadowLabelColor);
+        m_shadowPass.recordAccumulate(cmd, frameSlot);
+        cmdEndLabel(cmd);
+        gpuStamp(5);
+    } else {
+        // CSM 阴影深度：逐级联渲染区块 caster 到 D32 深度数组（Step 6.1）
+        if (m_shadowPass.csmDepthNeedsRender()) {
+            cmdBeginLabel(cmd, "CsmShadowDepth", kShadowLabelColor);
+            m_shadowPass.recordCsmDepthBegin(cmd);
+            for (int i = 0; i < m_shadowPass.activeCascadeCount(); ++i) {
+                m_shadowPass.recordCascadeDepthBegin(cmd, i);
+                m_chunkRenderer.recordDepthDraw(cmd, frameSlot, m_shadowPass.cascadeMatrix(i));
+                // 玩家/远程玩家模型作为阴影 caster（Step 8）
+                m_forwardRenderer.recordShadowDepth(cmd, m_shadowPass.cascadeMatrix(i));
+                m_shadowPass.recordCascadeDepthEnd(cmd);
+            }
+            m_shadowPass.recordCsmDepthEnd(cmd);
+            cmdEndLabel(cmd);
+        }
+        gpuStamp(4);
+
+        // 阴影可见度（PCSS）+ 时域累积：结果供延迟光照 set 1 binding 5 采样
+        cmdBeginLabel(cmd, "ShadowVisibility", kShadowLabelColor);
+        m_shadowPass.recordVisibilityAndAccumulate(cmd, frameSlot);
+        cmdEndLabel(cmd);
+        gpuStamp(5);
     }
-    gpuStamp(4);
 
-    // 5.7) 阴影可见度（PCSS）+ 时域累积：结果供延迟光照 set 1 binding 5 采样
-    cmdBeginLabel(cmd, "ShadowVisibility", kShadowLabelColor);
-    m_shadowPass.recordVisibilityAndAccumulate(cmd, frameSlot);
-    cmdEndLabel(cmd);
-    gpuStamp(5);
-
-    // 6) 延迟光照 pass：全屏三角形读取 G-Buffer，输出到交换链图像
+    // 6) 延迟光照 pass：全屏三角形读取 G-Buffer，输出到 composite 目标（Step 7）
     cmdBeginLabel(cmd, "LightingPass", kLightingLabelColor);
+    cmdTransitionToColorAttachment(cmd, m_taaPass.compositeImage(frameSlot),
+                                   VK_IMAGE_LAYOUT_UNDEFINED);
 
     VkRenderingAttachmentInfo lightingAttachment{};
     lightingAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    lightingAttachment.imageView = m_swapchain.imageView(imageIndex);
+    lightingAttachment.imageView = m_taaPass.compositeView(frameSlot);
     lightingAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     lightingAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     lightingAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -980,6 +1088,109 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
     vkCmdEndRendering(cmd);
     cmdEndLabel(cmd);
     gpuStamp(6);
+
+    // 6.2) 正向 pass（Step 8）：模型 / 物品 / 掉落物 / 测试灯光 / 描边，
+    //      画到 composite 颜色目标并复用 G-Buffer 深度（clear 后重新作为深度附件）。
+    cmdBeginLabel(cmd, "ForwardPass", kLightingLabelColor);
+    cmdImageBarrier(cmd, gb.depth.image(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+    {
+        VkRenderingAttachmentInfo fwdColor{};
+        fwdColor.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        fwdColor.imageView = m_taaPass.compositeView(frameSlot);
+        fwdColor.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        fwdColor.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        fwdColor.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+        VkRenderingAttachmentInfo fwdDepth{};
+        fwdDepth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        fwdDepth.imageView = gb.depth.view();
+        fwdDepth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        fwdDepth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        fwdDepth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+        VkRenderingInfo fwdInfo{};
+        fwdInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        fwdInfo.renderArea.offset = { 0, 0 };
+        fwdInfo.renderArea.extent = extent;
+        fwdInfo.layerCount = 1;
+        fwdInfo.colorAttachmentCount = 1;
+        fwdInfo.pColorAttachments = &fwdColor;
+        fwdInfo.pDepthAttachment = &fwdDepth;
+
+        vkCmdBeginRendering(cmd, &fwdInfo);
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        m_forwardRenderer.recordWorldPass(cmd, frameSlot);
+        vkCmdEndRendering(cmd);
+    }
+    cmdImageBarrier(cmd, gb.depth.image(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_READ_BIT);
+    cmdEndLabel(cmd);
+
+    // 6.5) TAA resolve + 最终拷贝到交换链（Step 7）：
+    //      composite →（TAA 历史 ping-pong）→ 交换链图像（COLOR_ATTACHMENT_OPTIMAL）
+    cmdBeginLabel(cmd, "TaaResolveAndCopy", kLightingLabelColor);
+    m_taaPass.recordCompositeToSwapchain(cmd, frameSlot, swapImage,
+                                         m_swapchain.imageView(imageIndex), extent);
+    cmdEndLabel(cmd);
+
+    // 6.8) 第一人称手部 / 手持物（TAA/拷贝之后画到交换链，清深度确保永远在最前；
+    //      与 GL 一样不参与 TAA，避免时域拖影）
+    cmdBeginLabel(cmd, "FirstPersonPass", kLightingLabelColor);
+    cmdImageBarrier(cmd, gb.depth.image(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+    {
+        VkRenderingAttachmentInfo handColor{};
+        handColor.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        handColor.imageView = m_swapchain.imageView(imageIndex);
+        handColor.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        handColor.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        handColor.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+        VkRenderingAttachmentInfo handDepth{};
+        handDepth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        handDepth.imageView = gb.depth.view();
+        handDepth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        handDepth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        handDepth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        handDepth.clearValue.depthStencil.depth = 1.0f;
+
+        VkRenderingInfo handInfo{};
+        handInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        handInfo.renderArea.offset = { 0, 0 };
+        handInfo.renderArea.extent = extent;
+        handInfo.layerCount = 1;
+        handInfo.colorAttachmentCount = 1;
+        handInfo.pColorAttachments = &handColor;
+        handInfo.pDepthAttachment = &handDepth;
+
+        vkCmdBeginRendering(cmd, &handInfo);
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        m_forwardRenderer.recordFirstPersonPass(cmd, frameSlot);
+        vkCmdEndRendering(cmd);
+    }
+    cmdEndLabel(cmd);
 
     // 7) 把最终画面拷到 m_lastFrame（供测试台 capturePassToPPM("final") 读回），再转 PRESENT
     cmdColorAttachmentToTransferSrc(cmd, swapImage);
@@ -1027,9 +1238,9 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
                             const glm::mat4& /*projection*/,
                             std::shared_ptr<Camera> camera,
                             float deltaTime,
-                            Player* /*player*/,
-                            NetManager* /*netManager*/,
-                            DroppedItemManager* /*droppedItems*/) {
+                            Player* player,
+                            NetManager* netManager,
+                            DroppedItemManager* droppedItems) {
     if (!m_initialized) return;
     PROFILE_SCOPE("VkRenderSystem::render");
     m_pendingPresent = false;
@@ -1098,10 +1309,24 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     const glm::mat4 vulkanProj =
         perspectiveVulkan(glm::radians(fovDeg), aspect, 0.1f, 1000.0f);
 
+    // ---- TAA：投影矩阵亚像素抖动（Step 7，与 GL haltonJitterNDC 一致）----
+    // geoProj 用于所有写入 G-Buffer 深度的几何与依赖该深度的重建（AO / 阴影可见度 /
+    // 光照位置重建 / VSM）；unjitteredViewProj 用于时域重投影（AO/阴影/TAA motion vector）。
+    const bool temporal = !RuntimeConfig::get().disableTemporalEffects;
+    const glm::mat4 unjitteredViewProj = vulkanProj * view;
+    glm::mat4 geoProj = vulkanProj;
+    if (temporal) {
+        const glm::vec2 jitterNDC = haltonJitterNDC(
+            m_frameIndex, static_cast<int>(m_swapchain.extent().width),
+            static_cast<int>(m_swapchain.extent().height));
+        geoProj[2][0] += jitterNDC.x;
+        geoProj[2][1] += jitterNDC.y;
+    }
+
     ChunkFrameGlobals globals{};
     globals.view = view;
-    globals.projection = vulkanProj;
-    globals.viewProj = vulkanProj * view;
+    globals.projection = geoProj;
+    globals.viewProj = geoProj * view;
     globals.invViewProj = glm::inverse(globals.viewProj);
     if (camera) {
         globals.cameraPos = glm::vec4(camera->Position, 1.0f);
@@ -1152,7 +1377,7 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
         const float aoStrength = glm::mix(rc.aoNightStrength, 1.0f, m_sunIntensity);
 
         LightingUniforms lu{};
-        lu.invProjection = glm::inverse(vulkanProj);
+        lu.invProjection = glm::inverse(geoProj);
         lu.invView = glm::inverse(view);
         lu.sunShineAmbient = glm::vec4(ambientColor, 0.0f);
         lu.sunShineDiffuse = glm::vec4(diffuseColor, 0.0f);
@@ -1165,6 +1390,19 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
         lu.camSecRange = glm::vec4(glm::vec3(m_chunkRenderer.getLightSecRange()), 0.0f);
         lu.sunShineIntensity = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
         lu.pointLightCount = glm::ivec4(0);
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+        if (m_testLights) {
+            glm::vec3 pos[kMaxPointLights], col[kMaxPointLights];
+            float radius[kMaxPointLights], intensity[kMaxPointLights];
+            const int n = m_testLights->packPointLights(pos, col, radius, intensity);
+            lu.pointLightCount = glm::ivec4(n, 0, 0, 0);
+            for (int i = 0; i < n; ++i) {
+                lu.pointLightPos[i] = glm::vec4(pos[i], 0.0f);
+                lu.pointLightColor[i] = glm::vec4(col[i], 0.0f);
+                lu.pointLightParams[i] = glm::vec4(radius[i], intensity[i], 0.0f, 0.0f);
+            }
+        }
+#endif
 
         GpuBuffer& ubo = m_lightingUniforms[m_frameSlot];
         if (ubo.valid() && ubo.mapped()) {
@@ -1198,16 +1436,119 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     vkResetCommandBuffer(frame.cmd, 0);
 
     // AO 每帧 CPU 状态：写本帧槽参数 UBO、更新累积历史/模糊输入描述符
-    // （G-Buffer 深度/法线写入的投影当前未抖动，直接用 vulkanProj）
+    // （G-Buffer 深度/法线由 geoProj 写入；重投影未抖动 viewProj 见 unjitteredViewProj）
     {
         PROFILE_SCOPE("vk.passBegin");
-        m_aoPass.beginFrame(m_frameSlot, view, vulkanProj, globals.viewProj, m_frameIndex);
+        m_aoPass.beginFrame(m_frameSlot, view, geoProj, unjitteredViewProj, m_frameIndex);
 
-        // 阴影每帧 CPU 状态：级联矩阵（含夜晚冻结）、PCSS 参数、描述符
-        m_shadowPass.beginFrame(m_frameSlot, view, vulkanProj, globals.viewProj, m_frameIndex,
-                                m_lightDirection, m_sunIntensity);
+        // 阴影每帧 CPU 状态：级联矩阵（未抖动 camProj）、可见度重建（geoProj）、描述符
+        m_shadowPass.beginFrame(m_frameSlot, view, vulkanProj, geoProj, unjitteredViewProj,
+                                m_frameIndex, m_lightDirection, m_sunIntensity);
         // 延迟光照 set 1 binding 5 随时间域 ping-pong 切换视图
         updateLightingShadowBinding(m_frameSlot);
+
+        // ---- 正向渲染准备（Step 8）：模型/物品/掉落物姿态与懒加载、第一人称挥手 ----
+        const RuntimeConfig& rc = RuntimeConfig::get();
+        const glm::vec3 camPos = camera ? camera->Position
+                                        : glm::vec3(glm::inverse(view)[3]);
+
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+        if (m_testLights && camera) {
+            m_testLights->placeDefaultLight(camera->Position, camera->Front);
+            glm::vec3 fwd(camera->Front.x, 0.0f, camera->Front.z);
+            if (glm::dot(fwd, fwd) < 1e-6f) fwd = glm::vec3(0.0f, 0.0f, -1.0f);
+            fwd = glm::normalize(fwd);
+            m_shadowDebugCtx.spawnPos = camera->Position + fwd * 6.0f;
+            m_shadowDebugCtx.spawnPos.y =
+                camera->Position.y - PhysicsConstants::CAMERA_OFFSET_Y_STANDING + 3.0f;
+        }
+#endif
+
+        // 第一人称相机空间投影（70° FOV，与 GL 一致）与走路镜头抖动同步
+        const float aspect = static_cast<float>(m_swapchain.extent().width) /
+                             static_cast<float>(m_swapchain.extent().height);
+        const glm::mat4 handProj =
+            perspectiveVulkan(glm::radians(70.0f), aspect, 0.01f, 10.0f);
+        glm::mat4 handView(1.0f);
+        if (player) {
+            const float amp = player->getViewBobAmp();
+            if (amp > 1e-4f) {
+                const float phase = player->getViewBobPhase();
+                const float bx = std::sin(phase) * 0.030f * amp;
+                const float by = -std::abs(std::sin(phase * 2.0f)) * 0.026f * amp;
+                const float rz = std::sin(phase) * glm::radians(2.5f) * amp;
+                const float rx = std::abs(std::sin(phase * 2.0f)) * glm::radians(2.0f) * amp;
+                handView = glm::translate(handView, glm::vec3(bx, by, 0.0f));
+                handView = glm::rotate(handView, rz, glm::vec3(0, 0, 1));
+                handView = glm::rotate(handView, rx, glm::vec3(1, 0, 0));
+            }
+        }
+
+        VkForwardRenderer::FrameContext fctx{};
+        fctx.frameSlot = m_frameSlot;
+        fctx.view = view;
+        fctx.geoProj = geoProj;
+        fctx.handView = handView;
+        fctx.handProj = handProj;
+        fctx.camPos = camPos;
+        fctx.lightDir = m_lightDirection;
+        fctx.sunIntensity = m_sunIntensity;
+        fctx.sunDiffuseColor = m_sunDiffuseColor;
+        fctx.deltaTime = deltaTime;
+        fctx.frameIndex = m_frameIndex;
+        fctx.temporal = temporal;
+        fctx.worldTime = m_worldTimeHours;
+        fctx.hasSelectedBlock = m_hasSelectedBlock;
+        fctx.selectedBlockPos = m_selectedBlockPos;
+        fctx.cascadeCount = m_shadowPass.activeCascadeCount();
+        for (int i = 0; i < 4; ++i) {
+            fctx.cascadeLightMatrix[i] = m_shadowPass.cascadeMatrices()[i];
+            fctx.cascadeSplitView[i] = m_shadowPass.cascadeSplitViews()[i];
+            fctx.cascadeWorldExtent[i] = m_shadowPass.cascadeWorldExtents()[i];
+        }
+        fctx.csmShadowSize = static_cast<float>(m_shadowPass.csmSize());
+        fctx.shadowLightSize = rc.shadowLightSize;
+        fctx.blockerSamples = rc.shadowBlockerSamples;
+        fctx.filterSamples = rc.shadowFilterSamples;
+        fctx.blueNoiseSize = VkAoPass::kBlueNoiseSize;
+        fctx.player = player;
+        fctx.netManager = netManager;
+        fctx.droppedItems = droppedItems;
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+        fctx.testLights = m_testLights.get();
+#endif
+        m_forwardRenderer.prepareFrame(fctx);
+
+        // VSM（shadow_mode == 1）：每帧 CPU 页管理 + 写本帧槽缓冲/描述符
+        const bool vsmActive = rc.shadowMode == 1 && m_vsm.isInitialized();
+        m_vsmActiveThisFrame = vsmActive;
+        if (vsmActive) {
+            // 玩家/远程玩家模型作为动态 caster（每帧 AABB 标脏其覆盖页）
+            std::vector<glm::vec3> mins, maxs;
+            m_forwardRenderer.getShadowCasterBounds(mins, maxs);
+            std::vector<VkShadowGeometryChange> bounds;
+            bounds.reserve(mins.size());
+            for (size_t i = 0; i < mins.size(); ++i) {
+                VkShadowGeometryChange c;
+                c.min = mins[i];
+                c.max = maxs[i];
+                bounds.push_back(c);
+            }
+            m_vsm.setExtraShadowCasters(
+                [this](VkCommandBuffer cb, const glm::mat4& pageVP) {
+                    m_forwardRenderer.recordShadowDepth(cb, pageVP);
+                },
+                bounds);
+            m_vsm.prepareFrame(m_frameSlot, m_chunkRenderer, camPos, view, geoProj,
+                               unjitteredViewProj, m_frameIndex, m_lightDirection,
+                               m_sunIntensity);
+        }
+
+        // TAA / 合成（Step 7）：写本帧槽参数 UBO、更新历史/深度/拷贝输入描述符
+        m_taaPass.beginFrame(m_frameSlot, unjitteredViewProj, m_frameIndex, temporal);
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+        updateShadowDebugContext(vsmActive);
+#endif
     }
 
     {
@@ -1285,9 +1626,10 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     if (consumeOtherHistory) otherFrame.aoHistorySignaled = false;
     frame.aoHistorySignaled = true;
 
-    // 帧末推进 AO / 阴影历史状态（与 GL render() 末尾语义一致）
-    m_aoPass.endFrame(globals.viewProj);
-    m_shadowPass.endFrame(globals.viewProj);
+    // 帧末推进 AO / 阴影 / TAA 历史状态（与 GL render() 末尾语义一致）
+    m_aoPass.endFrame(unjitteredViewProj);
+    m_shadowPass.endFrame(unjitteredViewProj);
+    m_taaPass.endFrame(unjitteredViewProj);
     ++m_frameIndex;
     m_lastRenderedSlot = m_frameSlot;
     m_hasRenderedFrame = true;
@@ -1330,6 +1672,77 @@ void VkRenderSystem::present() {
 std::vector<std::string> VkRenderSystem::drainValidationErrors() {
     return ValidationCollector::instance().drainErrors();
 }
+
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+void VkRenderSystem::updateShadowDebugContext(bool vsmActive) {
+    if (vsmActive) {
+        const VkVirtualShadowMap::Stats& vs = m_vsm.stats();
+        m_shadowDebugCtx.pagesRequested = vs.pagesRequested;
+        m_shadowDebugCtx.pagesFrustum   = vs.pagesFrustum;
+        m_shadowDebugCtx.pagesReused    = vs.pagesReused;
+        m_shadowDebugCtx.pagesAllocated = vs.pagesAllocated;
+        m_shadowDebugCtx.pagesEvicted   = vs.pagesEvicted;
+        m_shadowDebugCtx.pagesRendered  = vs.pagesRendered;
+        m_shadowDebugCtx.poolUsed       = vs.poolUsed;
+        m_shadowDebugCtx.overflowPages  = vs.overflowPages;
+        m_shadowDebugCtx.drawCalls      = vs.drawCalls;
+        m_shadowDebugCtx.cacheHitRate   = vs.cacheHitRate;
+
+        const int levels = m_vsm.levelCount() < IMC_VSM_MAX_LEVELS
+                         ? m_vsm.levelCount() : IMC_VSM_MAX_LEVELS;
+        m_shadowDebugCtx.vsmLevelCount = levels;
+        m_shadowDebugCtx.vsmPagesPerAxis = m_vsm.pagesPerAxis();
+        for (int i = 0; i < IMC_VSM_MAX_LEVELS; ++i) {
+            if (i < levels) {
+                const VkVirtualShadowMap::Stats& ls = m_vsm.levelStats(i);
+                m_shadowDebugCtx.levelRequested[i] = ls.pagesRequested;
+                m_shadowDebugCtx.levelReused[i]    = ls.pagesReused;
+                m_shadowDebugCtx.levelRendered[i]  = ls.pagesRendered;
+            } else {
+                m_shadowDebugCtx.levelRequested[i] = 0;
+                m_shadowDebugCtx.levelReused[i]    = 0;
+                m_shadowDebugCtx.levelRendered[i]  = 0;
+            }
+        }
+    } else {
+        m_shadowDebugCtx.pagesRequested = 0;
+        m_shadowDebugCtx.pagesFrustum   = 0;
+        m_shadowDebugCtx.pagesReused    = 0;
+        m_shadowDebugCtx.pagesAllocated = 0;
+        m_shadowDebugCtx.pagesEvicted   = 0;
+        m_shadowDebugCtx.pagesRendered  = 0;
+        m_shadowDebugCtx.poolUsed       = 0;
+        m_shadowDebugCtx.overflowPages  = 0;
+        m_shadowDebugCtx.drawCalls      = 0;
+        m_shadowDebugCtx.cacheHitRate   = 0.0f;
+        m_shadowDebugCtx.vsmLevelCount  = 0;
+        m_shadowDebugCtx.vsmPagesPerAxis = 0;
+        for (int i = 0; i < IMC_VSM_MAX_LEVELS; ++i) {
+            m_shadowDebugCtx.levelRequested[i] = 0;
+            m_shadowDebugCtx.levelReused[i]    = 0;
+            m_shadowDebugCtx.levelRendered[i]  = 0;
+        }
+    }
+}
+#endif
+
+#if IMC_TEST_HARNESS
+bool VkRenderSystem::dumpVsmState(const std::string& path) {
+#if IMC_SHADOW_VSM
+    if (!m_vsm.isInitialized()) return false;
+    return m_vsm.dumpStateJson(path);
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+void VkRenderSystem::requestVsmRebuild() {
+#if IMC_SHADOW_VSM
+    m_vsm.markDirty();
+#endif
+}
+#endif
 
 // ============================================================================
 // 测试台截图读回

@@ -195,7 +195,12 @@ void VkChunkRenderer::shutdown() {
     m_fullCommands.clear();
     m_sectionBases.clear();
     m_sectionSlots.clear();
+    m_chunkManagerForQueries = nullptr;
     m_frameHasArenaUploads = false;
+#if IMC_SHADOW_VSM
+    m_shadowGeometryChanges.clear();
+    m_shadowFullInvalidate = false;
+#endif
     m_initialized = false;
 
     if (!isContextInitialized()) {
@@ -488,6 +493,7 @@ void VkChunkRenderer::sync(ChunkManager& cm, uint32_t frameSlot,
                            const ChunkFrameGlobals& globals) {
     if (!m_initialized) return;
     m_renderRadius = cm.getRenderRadius();
+    m_chunkManagerForQueries = &cm;
     FrameSlotData& fs = m_slots[frameSlot];
     fs.copies.clear();
     fs.stagedInstances.clear();
@@ -579,6 +585,9 @@ void VkChunkRenderer::processReleasedSectionKeys(ChunkManager& cm) {
     }
     cm.clearReleasedSectionKeys();
     m_drawListDirty = true;
+#if IMC_SHADOW_VSM
+    m_shadowFullInvalidate = true;
+#endif
 }
 
 void VkChunkRenderer::evictFarChunkSlots(ChunkManager& cm) {
@@ -601,6 +610,9 @@ void VkChunkRenderer::evictFarChunkSlots(ChunkManager& cm) {
             sec.notifyGpuSlotReleased();
             chunk->markSectionDirty(sy);
             m_drawListDirty = true;
+#if IMC_SHADOW_VSM
+            addShadowGeometryChange(cp.x, sy, cp.y);
+#endif
         }
     }
 }
@@ -679,6 +691,9 @@ void VkChunkRenderer::uploadSection(int chunkX, int chunkZ, int sectionY, Sectio
 
     section.clearDirty();
     --uploadBudget;
+#if IMC_SHADOW_VSM
+    addShadowGeometryChange(chunkX, sectionY, chunkZ);
+#endif
 }
 
 void VkChunkRenderer::rebuildFullDrawList(ChunkManager& cm, const Camera* camera) {
@@ -1101,5 +1116,88 @@ void VkChunkRenderer::recordDepthDraw(VkCommandBuffer cmd, uint32_t frameSlot,
                              sizeof(ChunkDrawCommand));
     cmdEndLabel(cmd);
 }
+
+#if IMC_SHADOW_VSM
+void VkChunkRenderer::addShadowGeometryChange(int chunkX, int sectionY, int chunkZ) {
+    if (m_shadowGeometryChanges.size() >= 512) {
+        m_shadowFullInvalidate = true;
+        m_shadowGeometryChanges.clear();
+        return;
+    }
+    VkShadowGeometryChange c;
+    c.min = glm::vec3(
+        static_cast<float>(chunkX * Section::WIDTH),
+        static_cast<float>(sectionY * Section::HEIGHT),
+        static_cast<float>(chunkZ * Section::DEPTH));
+    c.max = c.min + glm::vec3(static_cast<float>(Section::WIDTH),
+                              static_cast<float>(Section::HEIGHT),
+                              static_cast<float>(Section::DEPTH));
+    m_shadowGeometryChanges.push_back(c);
+}
+
+void VkChunkRenderer::consumeShadowGeometryChanges(
+    std::vector<VkShadowGeometryChange>& out, bool& fullInvalidate) const {
+    out.swap(m_shadowGeometryChanges);
+    m_shadowGeometryChanges.clear();
+    fullInvalidate = m_shadowFullInvalidate;
+    m_shadowFullInvalidate = false;
+}
+
+void VkChunkRenderer::collectShadowCasterSections(
+    std::vector<VkShadowCasterSection>& out) const {
+    out.clear();
+    if (!m_chunkManagerForQueries) return;
+    for (Chunk* chunk : m_chunkManagerForQueries->getActiveChunks()) {
+        if (!chunk || !chunk->isMeshReady()) continue;
+        const glm::ivec2 cp = chunk->getPosition();
+        uint32_t mask = chunk->getNonEmptyMask();
+        while (mask) {
+            const int sy = lowestBitIndex(mask);
+            mask &= mask - 1u;
+            Section& sec = chunk->getSection(sy);
+            const SectionGpuSlot& slot = sec.getGpuSlot();
+            if (!slot.valid() || slot.count == 0) continue;
+            VkShadowCasterSection c;
+            c.origin = glm::vec3(
+                static_cast<float>(cp.x * Section::WIDTH),
+                static_cast<float>(sy * Section::HEIGHT),
+                static_cast<float>(cp.y * Section::DEPTH));
+            c.count = slot.count;
+            c.baseInstance = slot.offset;
+            out.push_back(c);
+        }
+    }
+}
+
+void VkChunkRenderer::recordIndirectRangeDepth(VkCommandBuffer cmd, VkPipeline pipeline,
+                                               VkPipelineLayout layout,
+                                               VkDescriptorSet depthSet, VkBuffer indirectBuffer,
+                                               uint32_t firstCommand, uint32_t commandCount,
+                                               const glm::mat4& lightSpaceMatrix,
+                                               int sectionBaseOffset) {
+    if (cmd == VK_NULL_HANDLE || pipeline == VK_NULL_HANDLE || indirectBuffer == VK_NULL_HANDLE ||
+        commandCount == 0) {
+        return;
+    }
+    struct DepthPush {
+        glm::mat4 lightSpaceMatrix;
+        int32_t sectionBaseOffset;
+    } push{ lightSpaceMatrix, sectionBaseOffset };
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(push), &push);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 3, 1, &depthSet,
+                            0, nullptr);
+
+    const VkBuffer vertexBuffers[2] = { m_quadVertexBuffer.buffer(), m_arena.buffer() };
+    const VkDeviceSize offsets[2] = { 0, 0 };
+    vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
+    vkCmdBindIndexBuffer(cmd, m_quadIndexBuffer.buffer(), 0, VK_INDEX_TYPE_UINT32);
+
+    vkCmdDrawIndexedIndirect(cmd, indirectBuffer,
+                             static_cast<VkDeviceSize>(firstCommand) * sizeof(ChunkDrawCommand),
+                             commandCount, sizeof(ChunkDrawCommand));
+}
+#endif
 
 } // namespace render::vk

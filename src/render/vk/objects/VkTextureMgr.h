@@ -66,6 +66,12 @@ public:
     // 按 ItemRegistry 的 debug_mode/load_in_debug 过滤加载物品图标，回填 iconTexture。
     void loadItemIcons();
 
+    // 用已读出的 RGBA8 像素注册一张 2D 纹理（离屏渲染结果等），返回句柄。
+    // name 已存在则直接返回旧句柄。
+    TextureHandle registerTexture2DFromRGBA(const std::string& name, uint32_t width,
+                                            uint32_t height, const void* rgbaPixels,
+                                            bool isSRGB = false);
+
     // ---- Cube 纹理 ----
     VkImageView getCubeView(const std::string& name) const;
     VkSampler getCubeSampler(const std::string& name) const;
