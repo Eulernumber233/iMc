@@ -335,7 +335,8 @@ bool VkShadowPass::createScreenTargets(VkExtent2D extent, std::string* err) {
         SlotData& s = m_slots[slot];
         if (!s.visCurr.create(VK_FORMAT_R8_UNORM, extent,
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                               VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, 0,
                               VK_IMAGE_LAYOUT_UNDEFINED, true, err)) {
             destroyScreenTargets();
@@ -594,7 +595,8 @@ void VkShadowPass::updateGBufferInputs(uint32_t frameSlot, VkImageView depthView
 }
 
 void VkShadowPass::beginFrame(uint32_t frameSlot, const glm::mat4& camView,
-                              const glm::mat4& camProj, const glm::mat4& unjitteredViewProj,
+                              const glm::mat4& camProj, const glm::mat4& geoProj,
+                              const glm::mat4& unjitteredViewProj,
                               uint32_t frameIndex, const glm::vec3& lightTravelDir,
                               float sunIntensity) {
     if (!m_initialized) return;
@@ -655,7 +657,8 @@ void VkShadowPass::beginFrame(uint32_t frameSlot, const glm::mat4& camView,
     const uint32_t visFrame = temporal ? frameIndex : 0u;
 
     ShadowUniforms su{};
-    su.invProjection = glm::inverse(camProj);
+    // 可见度 shader 用与 G-Buffer 深度一致的投影重建世界位置（可含 TAA 抖动）
+    su.invProjection = glm::inverse(geoProj);
     su.invView = glm::inverse(camView);
     su.view = camView;
     for (int i = 0; i < kCascadeCount; ++i) su.cascadeLightMatrix[i] = m_cascadeLightMatrix[i];
@@ -812,11 +815,11 @@ void VkShadowPass::endFullscreenPass(VkCommandBuffer cmd, VkImage image) {
     cmdColorAttachmentToShaderRead(cmd, image);
 }
 
-void VkShadowPass::recordVisibilityAndAccumulate(VkCommandBuffer cmd, uint32_t frameSlot) {
+void VkShadowPass::recordVisibility(VkCommandBuffer cmd, uint32_t frameSlot) {
     if (!m_initialized) return;
     SlotData& s = m_slots[frameSlot];
 
-    // 1) 单帧 PCSS 可见度 → s.visCurr（R8）
+    // 单帧 PCSS 可见度 → s.visCurr（R8）
     beginFullscreenPass(cmd, s.visCurr.image(), s.visCurr.view());
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_visPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -825,8 +828,13 @@ void VkShadowPass::recordVisibilityAndAccumulate(VkCommandBuffer cmd, uint32_t f
                             m_visLayout.pipelineLayout, 1, 1, &s.visSet1, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     endFullscreenPass(cmd, s.visCurr.image());
+}
 
-    // 2) 时域累积 → m_accum[currIdx]
+void VkShadowPass::recordAccumulate(VkCommandBuffer cmd, uint32_t frameSlot) {
+    if (!m_initialized) return;
+    SlotData& s = m_slots[frameSlot];
+
+    // 时域累积 → m_accum[currIdx]
     if (s.temporal) {
         GpuImage& accum = m_accum[s.currIdx];
         beginFullscreenPass(cmd, accum.image(), accum.view());
@@ -838,6 +846,11 @@ void VkShadowPass::recordVisibilityAndAccumulate(VkCommandBuffer cmd, uint32_t f
         vkCmdDraw(cmd, 3, 1, 0, 0);
         endFullscreenPass(cmd, accum.image());
     }
+}
+
+void VkShadowPass::recordVisibilityAndAccumulate(VkCommandBuffer cmd, uint32_t frameSlot) {
+    recordVisibility(cmd, frameSlot);
+    recordAccumulate(cmd, frameSlot);
 }
 
 } // namespace render::vk

@@ -226,12 +226,12 @@ std::vector<std::string> RenderSystem::drainRenderValidationErrors() {
 
 #if IMC_SHADOW_VSM && IMC_TEST_HARNESS
 ShadowDebugContext* RenderSystem::getShadowDebugContext() {
-    if (m_impl->vk) return &m_impl->fallbackShadowCtx;
+    if (m_impl->vk) return m_impl->vk->getShadowDebugContext();
     return m_impl->gl->getShadowDebugContext();
 }
 
 TestLightScene* RenderSystem::getTestLights() {
-    if (m_impl->vk) return nullptr;
+    if (m_impl->vk) return m_impl->vk->getTestLights();
     return m_impl->gl->getTestLights();
 }
 #endif

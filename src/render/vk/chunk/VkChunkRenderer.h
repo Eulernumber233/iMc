@@ -5,6 +5,7 @@
 #include "../util/VkDescriptorAllocator.h"
 #include "../VkShader.h"
 #include "VkChunkArena.h"
+#include "../../ShadowConfig.h"
 #include "../../../chunk/SectionGpuSlot.h"
 #include "../../../chunk/BlockType.h"
 
@@ -47,6 +48,21 @@ struct ChunkDrawCommand {
 };
 static_assert(sizeof(ChunkDrawCommand) == 20, "ChunkDrawCommand 布局须与 VkDrawIndexedIndirectCommand 一致");
 
+#if IMC_SHADOW_VSM
+// VSM 页渲染的区块 caster 条目：与 GL ChunkRenderer::ShadowCasterSection 同语义
+struct VkShadowCasterSection {
+    glm::vec3 origin{ 0.0f };
+    uint32_t count = 0;
+    uint32_t baseInstance = 0;
+};
+
+// 几何增量变更的世界 AABB（section 改方块 / 上传 / 驱逐 / 卸载时记录）
+struct VkShadowGeometryChange {
+    glm::vec3 min{ 0.0f };
+    glm::vec3 max{ 0.0f };
+};
+#endif
+
 // Vulkan 版区块 GPU 渲染数据管理（对应 GL 的 render/chunk/ChunkRenderer）：
 //   - GPU 实例 arena 分配与上传（per-frame staging + 帧首 vkCmdCopyBuffer）；
 //   - GPU 视锥剔除 compute（frustum_cull.comp）与原位复制 G-Buffer 实例化绘制；
@@ -88,6 +104,24 @@ public:
     int getVisibleInstanceCount() const { return m_visibleInstanceCount; } // CPU 预剔除总数
     int getDrawCommandCount() const { return static_cast<int>(m_fullCommands.size()); }
     VkBuffer arenaBuffer() const { return m_arena.buffer(); }
+    VkBuffer quadTableBuffer() const { return m_quadTable.buffer(); }
+
+#if IMC_SHADOW_VSM
+    // VSM：收集当前活跃区块的 caster section（与 GL collectShadowCasterSections 同语义）
+    void collectShadowCasterSections(std::vector<VkShadowCasterSection>& out) const;
+    // VSM：取走自上次调用以来的几何增量变更（AABB 列表 + 全量失效标志）
+    void consumeShadowGeometryChanges(std::vector<VkShadowGeometryChange>& out,
+                                      bool& fullInvalidate) const;
+
+    // VSM 页渲染：绑定 VSM 深度管线并在 indirect 缓冲的 [firstCommand, firstCommand+commandCount)
+    // 子区间上发一次 vkCmdDrawIndexedIndirect。重绑本渲染器的 quad/arena 顶点缓冲与索引缓冲。
+    // 调用方须已设置 viewport/scissor 并把动态渲染深度附件指向页池。
+    void recordIndirectRangeDepth(VkCommandBuffer cmd, VkPipeline pipeline,
+                                  VkPipelineLayout layout, VkDescriptorSet depthSet,
+                                  VkBuffer indirectBuffer, uint32_t firstCommand,
+                                  uint32_t commandCount, const glm::mat4& lightSpaceMatrix,
+                                  int sectionBaseOffset);
+#endif
 
     // ---- 体素块光照 SSBO（Step 4）----
     // 本帧是否需要更新光照 SSBO（调用方在 sync 前判断，需先等待另一帧槽 fence）。
@@ -152,6 +186,15 @@ private:
     VkUploadManager m_uploadManager;
     VkChunkArena m_arena;
     std::unordered_map<uint64_t, SectionGpuSlot> m_sectionSlots;
+
+    // 查询用区块管理器指针（sync 时记录；collectShadowCasterSections 用）
+    const ChunkManager* m_chunkManagerForQueries = nullptr;
+
+#if IMC_SHADOW_VSM
+    mutable std::vector<VkShadowGeometryChange> m_shadowGeometryChanges;
+    mutable bool m_shadowFullInvalidate = false;
+    void addShadowGeometryChange(int chunkX, int sectionY, int chunkZ);
+#endif
 
     // CPU 侧完整 draw list（未剔除），每帧写入各帧槽的 sectionBases / indirect 缓冲
     std::vector<ChunkDrawCommand> m_fullCommands;

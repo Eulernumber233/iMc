@@ -1,0 +1,82 @@
+#version 460
+
+// VSM 虚拟阴影（拉法）· GPU 页标记（Vulkan 版，对应 GL 的 shader/vsm_mark.comp）。
+// 全屏遍历 G-Buffer 深度：屏幕像素 → 世界位置 → 按距离选层 → 该层虚拟页，
+// 用 atomicOr 写入请求位图 SSBO（按 层 * P² + 页 索引）。
+// 差异：
+//   - Vulkan 深度 [0,1]：invViewProj 直接作用于 clip.z = d；
+//   - uniform 收进 set 0 的 MarkUniforms UBO；页请求位图为 set 0 binding 1 SSBO；
+//   - G-Buffer 深度/法线在 set 1 binding 0/1。
+
+#ifndef MAX_VSM_LEVELS
+#define MAX_VSM_LEVELS 4
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std140, set = 0, binding = 0) uniform MarkUniforms {
+    mat4 invViewProj;                 // (jitteredProj * view)^-1
+    mat4 vsmLevelVP[MAX_VSM_LEVELS];
+    vec4 camPos;                      // xyz = 相机世界位置
+    vec4 lightDir;                    // xyz = 光线传播方向
+    vec4 vsmLevelFar;                 // 每层选层距离阈值
+    vec4 params;                      // x = blendBand, y = pagesPerAxis, z = pixelStride, w = levelCount
+    ivec4 screenSize;                 // xy = 屏幕尺寸
+} u;
+
+layout(std430, set = 0, binding = 1) buffer PageRequest {
+    uint pageRequest[];
+};
+
+layout(set = 1, binding = 0) uniform sampler2D gDepth;
+layout(set = 1, binding = 1) uniform sampler2D gNormal;
+
+void markPage(int level, vec4 worldPos) {
+    const int levelCount = int(u.params.w);
+    if (level < 0 || level >= levelCount) return;
+
+    const int P = int(u.params.y);
+    vec4 clip = u.vsmLevelVP[level] * worldPos;
+    if (abs(clip.w) < 1e-7) return;
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0) return;  // 层外
+
+    ivec2 page = clamp(ivec2(uv * float(P)), ivec2(0), ivec2(P - 1));
+    const uint idx = uint(level * P * P + page.y * P + page.x);
+    atomicOr(pageRequest[idx], 1u);   // bit0 = REQUESTED
+}
+
+void main() {
+    const ivec2 screen = u.screenSize.xy;
+    const int stride = int(u.params.z);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * stride;
+    if (p.x >= screen.x || p.y >= screen.y) return;
+
+    float d = texelFetch(gDepth, p, 0).r;
+    if (d >= 1.0) return;                      // 天空
+
+    vec3 N = normalize(texelFetch(gNormal, p, 0).xyz);
+    if (dot(N, -u.lightDir.xyz) <= 0.0) return; // 背光面不需要阴影页
+
+    vec2 ndc = (vec2(p) + 0.5) / vec2(screen) * 2.0 - 1.0;
+    vec4 wp = u.invViewProj * vec4(ndc, d, 1.0);
+    if (abs(wp.w) < 1e-7) return;
+    wp /= wp.w;
+
+    // 按世界距离选层；过渡带内两层都标记
+    const int levelCount = int(u.params.w);
+    const float blendBand = u.params.x;
+    float dist = length(wp.xyz - u.camPos.xyz);
+    int layer = levelCount - 1;
+    for (int i = 0; i < levelCount; ++i) {
+        if (dist < u.vsmLevelFar[i]) { layer = i; break; }
+    }
+
+    // 与 visibility 的混合对称：阈值两侧都要标记相邻层，避免远侧采样到未更新页。
+    markPage(layer, wp);
+    if (layer + 1 < levelCount && dist > u.vsmLevelFar[layer] - blendBand)
+        markPage(layer + 1, wp);
+    if (layer > 0 && dist < u.vsmLevelFar[layer - 1] + blendBand)
+        markPage(layer - 1, wp);
+}

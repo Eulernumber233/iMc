@@ -9,7 +9,11 @@
 #include "chunk/VkChunkRenderer.h"
 #include "passes/VkAoPass.h"
 #include "passes/VkShadowPass.h"
+#include "passes/VkVirtualShadowMap.h"
+#include "passes/VkTaaPass.h"
+#include "objects/VkForwardRenderer.h"
 #include "../../debug/TestHarnessConfig.h"
+#include "../debug/ShadowDebugContext.h"
 #include "../../UI/UIManager.h"
 #include "../../chunk/BlockType.h"
 
@@ -85,9 +89,11 @@ public:
     void onFramebufferResize(int width, int height);
     void setScreenSize(int width, int height);
 
-    void toggleWeather() {}
-    void emitBlockDebris(const glm::vec3&, BlockType, int = 50) {}
-    int getParticleCount() const { return 0; }
+    void toggleWeather() { m_forwardRenderer.toggleWeather(); }
+    void emitBlockDebris(const glm::vec3& pos, BlockType t, int count = 50) {
+        m_forwardRenderer.emitBlockDebris(pos, t, count);
+    }
+    int getParticleCount() const { return m_forwardRenderer.getParticleCount(); }
 
     // ---- 世界时间控制（与 GL 后端一致）----
     void adjustTimeScale(float delta) {
@@ -106,11 +112,16 @@ public:
     // 取出并清空 Validation Error 消息（自动化 stats 用）。
     std::vector<std::string> drainValidationErrors();
 
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+    ShadowDebugContext* getShadowDebugContext() { return &m_shadowDebugCtx; }
+    TestLightScene* getTestLights() { return m_testLights.get(); }
+#endif
+
 #if IMC_TEST_HARNESS
     bool capturePassToPPM(const std::string& pass, const std::string& path,
                           std::string* err = nullptr);
-    bool dumpVsmState(const std::string& /*path*/) { return false; }
-    void requestVsmRebuild() {}
+    bool dumpVsmState(const std::string& path);
+    void requestVsmRebuild();
 #endif
 
 private:
@@ -209,6 +220,24 @@ private:
 
     // 阴影管线（CSM + PCSS + 时域累积，Step 6.1）
     VkShadowPass m_shadowPass;
+
+    // VSM 虚拟阴影（Step 6.2）：shadow_mode == 1 时替代 CSM 生产单帧可见度，
+    // 下游仍走 VkShadowPass 的时域累积 + 光照 set1 binding5。
+    VkVirtualShadowMap m_vsm;
+    bool m_vsmActiveThisFrame = false;
+
+    // TAA / 合成 pass（Step 7）：composite RGBA16F 目标 + 历史 ping-pong + 输出到交换链
+    VkTaaPass m_taaPass;
+
+    // 正向渲染（Step 8）：模型 / 物品 / 掉落物 / 描边 / 测试灯光 / 图标生成
+    VkForwardRenderer m_forwardRenderer;
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+    std::unique_ptr<TestLightScene> m_testLights;
+#endif
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+    ShadowDebugContext m_shadowDebugCtx;
+    void updateShadowDebugContext(bool vsmActive);
+#endif
 
     // 帧循环状态
     uint32_t m_frameSlot = 0;

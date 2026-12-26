@@ -192,6 +192,15 @@
     <ClCompile Include="src\render\vk\passes\VkShadowPass.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="src\render\vk\passes\VkVirtualShadowMap.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\vk\passes\VkTaaPass.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\vk\objects\VkForwardRenderer.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="src\render\ui\UIRenderer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -513,6 +522,18 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\render\vk\passes\VkShadowPass.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\vk\passes\VkVirtualShadowMap.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\vk\passes\VkTaaPass.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\vk\objects\VkForwardRenderer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\debug\ShadowDebugContext.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\render\vk\util\VkProjection.h">

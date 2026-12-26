@@ -23,9 +23,7 @@ float eyeHeightAboveFeet() {
 }
 } // namespace
 
-bool TestLightScene::initialize() {
-    buildSphere();
-
+bool TestLightScene::initializeDataOnly() {
     // 默认场景：一个发光球（位置在首次渲染时由 placeDefaultLight 摆到玩家前方）。
     if (m_lights.empty()) {
         TestLight l;
@@ -38,8 +36,20 @@ bool TestLightScene::initialize() {
         l.sphereRadius = 0.35f;
         m_lights.push_back(l);
     }
-
     m_defaultPlaced = false;
+    return true;
+}
+
+bool TestLightScene::initialize() {
+    if (!m_shader) {
+        m_shader = std::make_unique<Shader>(
+            std::initializer_list<std::pair<GLenum, const char*>>{
+                { GL_VERTEX_SHADER,   "shader/test_light.vert" },
+                { GL_FRAGMENT_SHADER, "shader/test_light.frag" }
+            });
+    }
+    buildSphere();
+    initializeDataOnly();
     return m_sphereVAO != 0;
 }
 
@@ -170,13 +180,13 @@ void TestLightScene::drawEmissive(const glm::mat4& view, const glm::mat4& proj) 
     glDisable(GL_CULL_FACE);       // 球体正反面都画（gizmo 半透明时更自然）
     glDisable(GL_BLEND);
 
-    m_shader.use();
-    m_shader.setMat4("view", view);
-    m_shader.setMat4("projection", proj);
+    m_shader->use();
+    m_shader->setMat4("view", view);
+    m_shader->setMat4("projection", proj);
     // 相机世界位置由 view 的逆矩阵还原（不需要额外参数）
     glm::vec3 viewPos = glm::vec3(glm::inverse(view)[3]);
-    m_shader.setVec3("uViewPos", viewPos);
-    m_shader.setInt("uKind", 0);   // 0 = 自发光球
+    m_shader->setVec3("uViewPos", viewPos);
+    m_shader->setInt("uKind", 0);   // 0 = 自发光球
 
     glBindVertexArray(m_sphereVAO);
 
@@ -186,9 +196,9 @@ void TestLightScene::drawEmissive(const glm::mat4& view, const glm::mat4& proj) 
         glm::mat4 model(1.0f);
         model = glm::translate(model, l.position);
         model = glm::scale(model, glm::vec3(l.sphereRadius));
-        m_shader.setMat4("model", model);
-        m_shader.setVec3("uColor", l.color);
-        m_shader.setFloat("uIntensity", l.intensity);
+        m_shader->setMat4("model", model);
+        m_shader->setVec3("uColor", l.color);
+        m_shader->setFloat("uIntensity", l.intensity);
         glDrawElements(GL_TRIANGLES, (GLsizei)m_sphereIndexCount, GL_UNSIGNED_INT, 0);
     }
 
@@ -196,15 +206,15 @@ void TestLightScene::drawEmissive(const glm::mat4& view, const glm::mat4& proj) 
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    m_shader.setInt("uKind", 1);   // 1 = 半透明 gizmo
+    m_shader->setInt("uKind", 1);   // 1 = 半透明 gizmo
     for (const TestLight& l : m_lights) {
         if (!l.enabled || l.kind != TestLightKind::PointLight) continue;
         glm::mat4 model(1.0f);
         model = glm::translate(model, l.position);
         model = glm::scale(model, glm::vec3(l.sphereRadius));
-        m_shader.setMat4("model", model);
-        m_shader.setVec3("uColor", l.color);
-        m_shader.setFloat("uIntensity", l.intensity);
+        m_shader->setMat4("model", model);
+        m_shader->setVec3("uColor", l.color);
+        m_shader->setFloat("uIntensity", l.intensity);
         glDrawElements(GL_TRIANGLES, (GLsizei)m_sphereIndexCount, GL_UNSIGNED_INT, 0);
     }
 

@@ -370,6 +370,30 @@ TextureHandle VkTextureMgr::getTexture2D(const std::string& name) const {
     return TextureHandle{};
 }
 
+TextureHandle VkTextureMgr::registerTexture2DFromRGBA(const std::string& name, uint32_t width,
+                                                      uint32_t height, const void* rgbaPixels,
+                                                      bool isSRGB) {
+    auto existing = m_nameToHandle.find(name);
+    if (existing != m_nameToHandle.end()) return existing->second;
+    if (!m_initialized || !rgbaPixels || width == 0 || height == 0) return TextureHandle{};
+
+    const size_t bytes = static_cast<size_t>(width) * height * 4;
+    GpuImage image;
+    std::string err;
+    if (!create2DTexture(width, height, rgbaPixels, bytes, false, &image, &err)) {
+        std::cerr << "[VkTextureMgr] 注册 RGBA 纹理失败 (" << name << "): " << err << std::endl;
+        return TextureHandle{};
+    }
+    // 与 GL 方块等距图标一致：MIN 线性、MAG 最近邻、clamp_to_edge、无 mipmap
+    VkSampler sampler = getOrCreateSampler(VK_FILTER_NEAREST, VK_FILTER_LINEAR,
+                                           VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                                           VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                           VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                           false, 1.0f);
+    if (sampler == VK_NULL_HANDLE) return TextureHandle{};
+    return register2DTexture(name, width, height, isSRGB, std::move(image), sampler);
+}
+
 bool VkTextureMgr::getTexture2DInfo(TextureHandle handle, Texture2DInfo* out) const {
     if (!out || !handle.valid()) return false;
     auto it = m_textures2D.find(handle.id);

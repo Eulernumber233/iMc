@@ -43,11 +43,12 @@ public:
 
     // 每帧（帧槽 fence 已等待）调用：计算/缓存级联矩阵（含夜晚冻结）、
     // 写本帧槽参数 UBO、更新描述符（光照输入视图随之确定）。
-    // camView = 相机视图矩阵；camProj = Vulkan 投影（未抖动）；
+    // camView = 相机视图矩阵；camProj = Vulkan 投影（未抖动，级联矩阵用）；
+    // geoProj = 写入 G-Buffer 深度的投影（TAA 开启时为抖动投影，可见度重建用）；
     // lightTravelDir = 光线传播方向；sunIntensity ∈ [0,1]。
     void beginFrame(uint32_t frameSlot, const glm::mat4& camView, const glm::mat4& camProj,
-                    const glm::mat4& unjitteredViewProj, uint32_t frameIndex,
-                    const glm::vec3& lightTravelDir, float sunIntensity);
+                    const glm::mat4& geoProj, const glm::mat4& unjitteredViewProj,
+                    uint32_t frameIndex, const glm::vec3& lightTravelDir, float sunIntensity);
 
     // G-Buffer 目标创建/重建后更新深度/法线输入描述符。
     void updateGBufferInputs(uint32_t frameSlot, VkImageView depthView, VkImageView normalView);
@@ -57,6 +58,11 @@ public:
     int activeCascadeCount() const { return m_cascadeCount; }
     int csmSize() const { return m_csmSize; }
     const glm::mat4& cascadeMatrix(int cascade) const { return m_cascadeLightMatrix[cascade]; }
+    const glm::mat4* cascadeMatrices() const { return m_cascadeLightMatrix; }
+    const float* cascadeSplitViews() const { return m_cascadeSplitView; }
+    const float* cascadeWorldExtents() const { return m_cascadeWorldExtent; }
+    VkImageView csmDepthView() const { return m_csmDepth.view(); }
+    VkSampler shadowMapSampler() const { return m_shadowMapSampler; }
 
     void recordCsmDepthBegin(VkCommandBuffer cmd);
     void recordCascadeDepthBegin(VkCommandBuffer cmd, int cascade);
@@ -65,6 +71,9 @@ public:
 
     // 单帧 PCSS 可见度 +（时域开启时）时域累积。
     void recordVisibilityAndAccumulate(VkCommandBuffer cmd, uint32_t frameSlot);
+    // 拆分接口：VSM 路径下由 VkVirtualShadowMap 写本帧槽可见度图，这里只做时域累积。
+    void recordVisibility(VkCommandBuffer cmd, uint32_t frameSlot);
+    void recordAccumulate(VkCommandBuffer cmd, uint32_t frameSlot);
 
     // 帧末（提交成功后）推进历史状态。
     void endFrame(const glm::mat4& unjitteredViewProj);
@@ -75,6 +84,12 @@ public:
     }
     // 测试台 capturePassToPPM("shadowvis")：单帧可见度（与 GL m_shadowVisCurr 一致）。
     GpuImage& visibilityImage(uint32_t frameSlot) { return m_slots[frameSlot].visCurr; }
+    VkImageView visibilityView(uint32_t frameSlot) const {
+        return m_slots[frameSlot].visCurr.view();
+    }
+    VkImage visibilityImageView(uint32_t frameSlot) const {
+        return m_slots[frameSlot].visCurr.image();
+    }
 
 private:
     // 须与 shader/vk/passes/shadow_visibility.frag 的 ShadowUniforms（std140）一致
