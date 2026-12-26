@@ -18,8 +18,8 @@
 | `jsoncpp/src/` | jsoncpp（0.5.0 老 API） | 原 `src/jsoncpp/` | MIT / Public Domain（见上游文件头） | JSON 解析/写出。**头文件保持外置**：来自 `D:\library\libjson\include\json\`（`#include <json/json.h>`，通过 `PropertySheet*.props` 的 `IncludePath` 引入） |
 | `enet/enet.h` | ENet 2.7.0（header-only，`ENET_IMPLEMENTATION` 在 `src/iMc.cpp` 定义） | 原 `src/enet/enet.h` | MIT | 局域网联机 UDP 传输 |
 | `lz4/lz4.c`、`lz4/lz4.h` | LZ4 | 原 `src/net/lz4.c/.h` | BSD 2-Clause | 网络与存档方块数据压缩 |
-| `entt/` | EnTT 3.4.0（header-only） | 原 `src/entt/` | MIT | ECS 粒子系统（`ECSParticleSystem` 目前处于未启用状态，保留备用） |
-| `imgui/` | Dear ImGui 1.92.8（含 GLFW/OpenGL3/Vulkan 后端） | 原 `src/imgui/`；`imgui_impl_vulkan.{h,cpp}` 取自 `D:\library\imgui-1.92.8\backends\` | MIT | 调试面板 `src/debug/DebugUI.*` 使用；Vulkan 后端与主库版本精确匹配 |
+| `entt/` | EnTT 3.4.0（header-only） | 原 `src/entt/` | MIT | 保留备用（当前 Vulkan 粒子为自研 CPU 模拟，未使用 EnTT） |
+| `imgui/` | Dear ImGui 1.92.8（含 GLFW + Vulkan 后端） | 原 `src/imgui/`；`imgui_impl_vulkan.{h,cpp}` 取自 `D:\library\imgui-1.92.8\backends\` | MIT | 调试面板 `src/debug/DebugUI.*` 使用；`imconfig.h` 定义 `IMGUI_IMPL_VULKAN_USE_VOLK` 复用项目 volk 函数指针 |
 | `stb/stb_image.h`、`stb/stb_image_impl.cpp` | stb_image v2.30 | 原 `src/stb_image.h`、`src/std_image.cpp` | Public Domain / MIT（见文件头） | 纹理加载（`STB_IMAGE_IMPLEMENTATION` 在 `stb_image_impl.cpp`） |
 | `renderdoc/renderdoc_app.h` | RenderDoc in-app API header | 原 `src/debug/renderdoc_app.h`（RenderDoc 官方发行版） | MIT | `RenderDocCapture` 动态加载 `renderdoc.dll` 用（仅测试/调试） |
 | `vulkan/volk/volk.h`、`volk.c` | volk（`VOLK_HEADER_VERSION 363`） | Vulkan SDK 1.4.363.1 `Include/Volk/` | MIT | Vulkan 1.3+ 动态加载（定义 `VK_NO_PROTOTYPES`）；配 VMA 动态函数指针使用，无需链接 `vulkan-1.lib` |
@@ -38,11 +38,10 @@
 | Assimp 6.0.2 | `D:\library\assimp-6.0.2\include` | `D:\library\assimp-6.0.2\lib\Release` / `...\Debug` | `assimp-vc143-mt.lib` / `assimp-vc143-mtd.lib`；DLL 在 `bin/release/`、`bin/debug/` | OBJ/模型加载 |
 | GLM | `D:\library\glm\glm-master` | —（header-only） | — | 数学库 |
 | GLFW | `D:\library\glfw\bin\include` | `D:\library\glfw\bin\Release` / `...\Debug` | `glfw3.lib` | 窗口/输入 |
-| GLEW 2.2.0 | `D:\library\glew-2.2.0\bin\include` | `D:\library\glew-2.2.0\bin\lib\Release` / `...\Debug` | `glew32.lib` / `glew32d.lib`；DLL 在 `bin/` | OpenGL 函数加载 |
-| Vulkan SDK 1.4.363.1 | `$(VULKAN_SDK)\Include`（`vulkan/vulkan.h`、`vk_enum_string_helper.h`） | `$(VULKAN_SDK)\Lib`（链接 `vulkan-1.lib`；`volk`/`VkBootstrap` 自身仍通过动态加载 `vulkan-1.dll` 工作，`imgui_impl_vulkan` 直接引用 Vulkan 入口） | 运行时 `vulkan-1.dll` 由显卡驱动提供；Validation Layer 在 SDK `Bin/` | Vulkan 头文件、`glslc` 着色器编译（`tools/compile_shaders.py`）、调试层 |
+| Vulkan SDK 1.4.363.1 | `$(VULKAN_SDK)\Include`（`vulkan/vulkan.h`、`vk_enum_string_helper.h`） | `$(VULKAN_SDK)\Lib`（链接 `vulkan-1.lib`；`volk`/`VkBootstrap` 自身仍通过动态加载 `vulkan-1.dll` 工作） | 运行时 `vulkan-1.dll` 由显卡驱动提供；Validation Layer 在 SDK `Bin/` | Vulkan 头文件、`glslc` 着色器编译（`tools/compile_shaders.py`）、调试层 |
 
-> 着色器编译：Vulkan GLSL 源放在 `shader/vk/`，构建期通过 `PreBuildEvent` 调用
-> `tools/compile_shaders.py`（内部调用 `glslc --target-env=vulkan1.3`）输出到 `shader/spv/`。
-> 目录不存在或为空时该脚本直接跳过，因此仅使用 OpenGL 着色器的阶段不受影响。
+> 着色器编译：GLSL 源全部放在 `shader/vk/`，构建期通过 `PreBuildEvent` 调用
+> `tools/compile_shaders.py`（内部调用 `glslc --target-env=vulkan1.3`；Release 配置追加 `-O`）
+> 输出到 `shader/spv/`。
 
 > 说明：jsoncpp 的**头文件**按约定继续保持外置（`D:\library\libjson\include`），只有其 `.cpp/.h/.inl` 源码放入 `third_party/jsoncpp/src/`。

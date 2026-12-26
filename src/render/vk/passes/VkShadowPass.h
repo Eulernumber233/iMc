@@ -55,6 +55,8 @@ public:
 
     // ---- CSM 深度渲染（调用方在各全屏 pass 之后逐级联调用 ChunkRenderer 绘制）----
     bool csmDepthNeedsRender() const { return m_renderCsmDepth; }
+    // 静态帧（相机/太阳/几何/caster 均未变）跳过 CSM 深度重绘，复用上一帧阴影贴图。
+    void setStaticCsmDepthSkip(bool skip) { if (skip) m_renderCsmDepth = false; }
     int activeCascadeCount() const { return m_cascadeCount; }
     int csmSize() const { return m_csmSize; }
     const glm::mat4& cascadeMatrix(int cascade) const { return m_cascadeLightMatrix[cascade]; }
@@ -111,7 +113,7 @@ private:
     struct ShadowAccumUniforms {
         glm::mat4 invViewProj;
         glm::mat4 prevViewProj;
-        glm::vec4 screenSize;   // xy = 屏幕尺寸, z = frameIndex（0 = 无历史）
+        glm::vec4 screenSize;   // xy = 屏幕尺寸, z = frameIndex（0 = 无历史）, w = 全局运动能量(px)
     };
     static_assert(sizeof(ShadowAccumUniforms) == 144,
                   "ShadowAccumUniforms 布局须与 std140 着色器结构体一致");
@@ -190,6 +192,13 @@ private:
     bool m_temporal = true;
     bool m_temporalPrev = true;
     glm::mat4 m_prevViewProj{ 1.0f };
+    float m_motionEnergy = 0.0f;
+    // 历史失效签名（模式/级联/PCSS 参数变化时丢弃历史，避免混用另一套算法的累积）
+    int m_histShadowMode = -1;
+    int m_histCascadeCount = -1;
+    int m_histBlockerSamples = -1;
+    int m_histFilterSamples = -1;
+    float m_histLightSize = -1.0f;
 
     // 本帧级联状态（含夜晚冻结缓存）
     glm::mat4 m_cascadeLightMatrix[kCascadeCount]{};

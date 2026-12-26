@@ -27,9 +27,6 @@
     <ClCompile Include="src\chunk\ChunkManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\render\chunk\ChunkArena.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="src\chunk\Section.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -48,19 +45,10 @@
     <ClCompile Include="src\generate\TerrainGenerator.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\render\BlockOutlineRenderer.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="src\render\RenderSystem.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\render\gl\GlRenderSystem.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="src\render\debug\TestLights.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\VirtualShadowMap.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\UI\UIManager.cpp">
@@ -84,13 +72,7 @@
     <ClCompile Include="src\debug\RenderDocCapture.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\render\gl\Shader.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="third_party\stb\stb_image_impl.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\gl\TextureMgr.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\save\ChunkSaveManager.cpp">
@@ -127,15 +109,6 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\World.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\gl\GLContext.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\gl\ShaderOptions.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\RenderBackend.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\render\vk\VkApp.cpp">
@@ -201,19 +174,10 @@
     <ClCompile Include="src\render\vk\objects\VkForwardRenderer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\render\ui\UIRenderer.cpp">
+    <ClCompile Include="src\render\vk\ui\VkUIRenderer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\render\model\PlayerModelRenderer.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\chunk\ChunkRenderer.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\model\Mesh.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\model\Model.cpp">
+    <ClCompile Include="src\render\vk\ui\VkImGuiBackend.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\model\PlayerModel.cpp">
@@ -246,12 +210,6 @@
     <ClCompile Include="src\item\ItemFactory.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\render\item\ItemModel.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\item\BlockItemModel.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="src\item\DroppedItemManager.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -259,15 +217,6 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\debug\Profiler.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\particle\ParticleManager.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\particle\GPUParticleSystem.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="src\render\particle\ECSParticleSystem.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\Player.cpp">
@@ -295,9 +244,6 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="third_party\imgui\imgui_impl_glfw.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
-    <ClCompile Include="third_party\imgui\imgui_impl_opengl3.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="third_party\imgui\imgui_impl_vulkan.cpp">
@@ -332,9 +278,6 @@
     <ClInclude Include="src\chunk\ChunkManager.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\render\chunk\ChunkArena.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="src\chunk\Section.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -359,9 +302,6 @@
     <ClInclude Include="src\generate\TerrainGenerator.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\render\BlockOutlineRenderer.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="src\render\RenderSystem.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -371,22 +311,13 @@
     <ClInclude Include="src\render\debug\TestLights.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\render\VirtualShadowMap.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="src\UI\UIManager.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\Camera.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\render\gl\Shader.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="third_party\stb\stb_image.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\gl\TextureMgr.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\save\ChunkSaveManager.h">
@@ -455,18 +386,6 @@
     <ClInclude Include="src\Handles.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\render\gl\GLCommon.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\gl\ShaderOptions.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\gl\GLContext.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\RenderBackend.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="src\render\vk\VkApp.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -483,9 +402,6 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\render\vk\VkSwapchain.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\gl\GlRenderSystem.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\render\vk\util\VkDebugLabels.h">
@@ -533,6 +449,12 @@
     <ClInclude Include="src\render\vk\objects\VkForwardRenderer.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="src\render\vk\ui\VkUIRenderer.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\vk\ui\VkImGuiBackend.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="src\render\debug\ShadowDebugContext.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -542,15 +464,6 @@
     <ClInclude Include="src\render\vk\util\VkValidationCollector.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\render\ui\UIRenderer.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\model\PlayerModelRenderer.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\chunk\ChunkRenderer.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="src\chunk\SectionGpuSlot.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -558,12 +471,6 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\Data.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\model\Mesh.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\model\Model.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\model\PlayerModel.h">
@@ -602,12 +509,6 @@
     <ClInclude Include="src\item\ItemFactory.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="src\render\item\ItemModel.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\item\BlockItemModel.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="src\item\DroppedItem.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -618,18 +519,6 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\debug\Profiler.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\particle\ECSParticleSystem.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\particle\ParticleManager.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\particle\ParticleCommon.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="src\render\particle\GPUParticleSystem.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\Player.h">
@@ -674,12 +563,6 @@
     <ClInclude Include="third_party\imgui\imgui_impl_glfw.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="third_party\imgui\imgui_impl_opengl3.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
-    <ClInclude Include="third_party\imgui\imgui_impl_opengl3_loader.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="third_party\imgui\imgui_impl_vulkan.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -714,6 +597,9 @@
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="third_party\jsoncpp\src\json_valueiterator.inl">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\vk\util\VkMotionEnergy.h">
       <Filter>头文件</Filter>
     </ClInclude>
   </ItemGroup>

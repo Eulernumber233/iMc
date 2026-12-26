@@ -12,6 +12,7 @@
 #include "passes/VkVirtualShadowMap.h"
 #include "passes/VkTaaPass.h"
 #include "objects/VkForwardRenderer.h"
+#include "ui/VkUIRenderer.h"
 #include "../../debug/TestHarnessConfig.h"
 #include "../debug/ShadowDebugContext.h"
 #include "../../UI/UIManager.h"
@@ -158,6 +159,9 @@ private:
 
     // 世界时间推进 + 太阳方向/强度/色温计算（与 GL 后端公式一致）
     void moveDirLight(float deltaTime);
+    // CSM 静态帧签名：相机/太阳/几何/caster 均未变时跳过 CSM 深度重绘
+    std::vector<uint8_t> m_lastCsmSig;
+    bool m_lastCsmSigValid = false;
 
     void recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint32_t frameSlot);
     bool readbackImageToPPM(VkImage image, VkFormat format, VkExtent2D extent,
@@ -166,6 +170,16 @@ private:
                            std::string* err);
     bool readbackR8ToPPM(VkImage image, VkExtent2D extent, const std::string& path,
                          std::string* err);
+    // 通用多通道读回：RGBA16F（浮点→clamp→gamma 1/2.2）、RGBA8（原始字节）、D32 深度
+    // （与 GL readTextureToPPM 的 float/深度分支语义一致）。old/restore 指定布局。
+    bool readbackRGBA16FToPPM(VkImage image, VkExtent2D extent, VkImageLayout oldLayout,
+                              VkImageLayout restoreLayout, const std::string& path,
+                              std::string* err);
+    bool readbackRGBA8ToPPM(VkImage image, VkExtent2D extent, VkImageLayout oldLayout,
+                            VkImageLayout restoreLayout, const std::string& path,
+                            std::string* err);
+    bool readbackDepthToPPM(VkImage image, VkExtent2D extent, const std::string& path,
+                            std::string* err);
 
     GLFWwindow* m_window = nullptr;
     bool m_initialized = false;
@@ -179,6 +193,16 @@ private:
     // 最终画面副本（交换链图像每帧拷贝到这里，供测试台读回）
     GpuImage m_lastFrame;
     bool m_lastFrameHasData = false;
+
+    // 延迟光照结果快照（每帧槽）：光照 pass 结束、正向 pass 叠加之前拷贝，
+    // 供测试台 capturePassToPPM("lighting") 读回（GL 语义：不含正向/模型/粒子/描边）
+    GpuImage m_lightingSnapshot[kFrameOverlap];
+    bool m_lightingSnapshotValid[kFrameOverlap]{};
+
+    // 场景深度快照（每帧槽，D32）：在正向 pass 之后、第一人称 pass 清深度之前拷贝，
+    // 供 capturePassToPPM("depth") 读回场景 G-Buffer 深度（不含手部）
+    GpuImage m_depthSnapshot[kFrameOverlap];
+    bool m_depthSnapshotValid[kFrameOverlap]{};
 
     // 延迟光照着色器模块（SPIRV-Reflect 反射）
     ShaderModule m_lightingVert;
@@ -266,8 +290,9 @@ private:
     glm::ivec3 m_selectedBlockPos{ 0 };
     bool m_hasSelectedBlock = false;
 
-    // UI 数据层（Player / World 在 Vulkan 模式下同样使用）
+    // UI 数据层 + Vulkan UI 渲染器（Step 9：准星 / hotbar / 背包 / 数字 / 图标）
     UIManager m_uiManager;
+    VkUIRenderer m_uiRenderer;
 };
 
 } // namespace render::vk

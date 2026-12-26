@@ -1,4 +1,5 @@
 ﻿#include "VkPipelineBuilder.h"
+#include "../VkContext.h"
 #include <algorithm>
 #include <map>
 #include <utility>
@@ -180,6 +181,7 @@ bool buildReflectedLayout(VkDevice device, const std::vector<const ShaderModule*
 
 VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& desc,
                                   VkPipelineCache pipelineCache, std::string* err) {
+    if (pipelineCache == VK_NULL_HANDLE) pipelineCache = pipelineCacheHandle();
     if (desc.shaders.empty()) {
         setError(err, "createGraphicsPipeline: 没有 shader 阶段");
         return VK_NULL_HANDLE;
@@ -314,6 +316,7 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineDesc& d
 VkPipeline createComputePipeline(VkDevice device, VkPipelineLayout layout,
                                  const ShaderModule& shader, VkPipelineCache pipelineCache,
                                  std::string* err) {
+    if (pipelineCache == VK_NULL_HANDLE) pipelineCache = pipelineCacheHandle();
     if (!shader.valid()) {
         setError(err, "createComputePipeline: shader 模块无效");
         return VK_NULL_HANDLE;

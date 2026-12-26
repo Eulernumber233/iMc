@@ -1,8 +1,8 @@
-﻿# iMc - 基于 OpenGL 的体素渲染引擎
+﻿# iMc - 基于 Vulkan 的体素渲染引擎
 
 ## 简介
 
-iMc 是一个使用现代 OpenGL（4.6 core profile）和 C++17 实现的体素渲染引擎，灵感来源于 Minecraft。项目展示了实时图形学中的多种高级渲染技术——延迟渲染、SSAO、PCSS+VSSM 软阴影、昼夜动态光照，并配套一套高吞吐的多线程区块管线、GPU 实例化批量绘制、增量显存更新等性能工程实践。除了第一人称漫游、方块放置/破坏、物品栏等基础交互外，引擎还实现了**世界存档**与**局域网联机**两大系统。
+iMc 是一个使用现代 Vulkan 1.3 和 C++20 实现的体素渲染引擎，灵感来源于 Minecraft。项目展示了实时图形学中的多种高级渲染技术——动态渲染延迟管线、HBAO、CSM 与虚拟阴影贴图（VSM）、PCSS 软阴影、TAA、昼夜动态光照，并配套一套高吞吐的多线程区块管线、GPU 实例化批量绘制、增量显存更新等性能工程实践。除了第一人称漫游、方块放置/破坏、物品栏等基础交互外，引擎还实现了**世界存档**与**局域网联机**两大系统。
 
 ## 效果图
 
@@ -29,12 +29,12 @@ iMc 是一个使用现代 OpenGL（4.6 core profile）和 C++17 实现的体素�
 
 ### ⚡ 性能
 
-- **GPU 实例化批量绘制**：所有可见 section 通过单次 `glMultiDrawElementsIndirect` 提交，极大压缩 draw call
-- **8 字节紧凑实例数据**：每个可见面仅 8 字节，世界坐标在着色器内由 `gl_DrawID` 重建，省带宽省显存
+- **GPU 实例化批量绘制**：所有可见 section 通过 `vkCmdDrawIndexedIndirect` 提交，配合 GPU 视锥剔除 compute 压缩 draw call
+- **8 字节紧凑实例数据**：每个可见面仅 8 字节，世界坐标在着色器内由 `gl_DrawID` 等价（`shaderDrawParameters`）重建，省带宽省显存
 - **多线程区块管线**：地形生成 / 网格构建 / 光照 BFS 分三阶段下放到 worker 线程池，主线程只做轻量集成
-- **增量显存更新**：单次改方块只把变化的面 patch 进 VBO（`glMapBufferRange` + `UNSYNCHRONIZED`），不重传整块；光照同理只上传脏 section
-- **逐 section 剔除**：视锥剔除 + 距离剔除 + 纵向剔除，只渲染真正可见的 section
-- **着色器二进制缓存**：编译结果按源码路径 FNV-1a 哈希缓存到磁盘，后续启动跳过编译链接直接灌入
+- **增量显存更新**：单次改方块只把变化的面增量写入 arena（per-frame staging + `vkCmdCopyBuffer`），不重传整块；光照同理只上传脏 section
+- **逐 section 剔除**：GPU 视锥剔除 + 距离剔除 + 纵向剔除，只渲染真正可见的 section
+- **Vulkan 管线缓存持久化**：`VkPipelineCache` 落盘到 `cache/vk_pipeline_cache.bin`，后续启动复用驱动编译结果
 - **动态加载 / 卸载 / 显存驱逐**：区块随玩家移动按 Chebyshev 环加载，远处释放 GPU slot 与内存
 
 ### 🗺️ 玩法与系统
@@ -91,20 +91,20 @@ saves/
 
 | 库 | 用途 |
 |---|---|
+| **Vulkan 1.3** | 图形渲染 API（dynamic rendering / synchronization2） |
 | **GLFW** | 窗口创建与输入处理 |
-| **GLEW** | OpenGL 扩展加载 |
-| **OpenGL** | 图形渲染 API（4.6 core） |
+| **volk / VMA / VkBootstrap / SPIRV-Reflect** | Vulkan 动态加载、显存分配、设备引导、SPIR-V 反射（随源码内置） |
 | **GLM** | 数学库（向量、矩阵） |
 | **Assimp** | 3D 模型 / 骨骼动画导入 |
 | **jsoncpp** | JSON 配置解析（0.5.0 老版 API） |
 | **stb_image** | 图像加载（随源码内置） |
 | **ENet** | UDP 网络传输（随源码内置，header-only） |
 | **LZ4** | 区块数据压缩（随源码内置） |
-| **EnTT** | ECS 框架，粒子系统用（随源码内置） |
+| **EnTT** | ECS 框架（随源码内置，当前未启用） |
 
 ### DLL 依赖（Windows）
 
-- `glew32.dll` / `glew32d.dll`（Debug）
+- `vulkan-1.dll`（显卡驱动提供）
 - `assimp-vc143-mt.dll` / `assimp-vc143-mtd.dll`（Debug）
 - 预生成步骤会自动从 `bin/debug/` 或 `bin/release/` 拷贝到输出目录
 
@@ -113,8 +113,9 @@ saves/
 ### 环境要求
 
 - Windows 10 / 11
-- Visual Studio 2022（C++17）
-- 支持 **OpenGL 4.6 core** 的显卡（依赖 `gl_DrawID`、`glMultiDrawElementsIndirect`、SSBO）
+- Visual Studio 2022（C++20）
+- 支持 **Vulkan 1.3** 的显卡（dynamic rendering、synchronization2、shaderDrawParameters、multiDrawIndirect、drawIndirectFirstInstance）
+- Vulkan SDK（提供 `glslc` 与 Validation Layer；着色器由构建期 PreBuildEvent 编译为 `shader/spv/`）
 
 ### 构建步骤
 
@@ -202,35 +203,35 @@ iMc.exe --winpos 100 100              # 指定窗口初始位置
 iMc/
 ├── src/                       # 源代码
 │   ├── iMc.cpp                # 程序入口（独显标志 + ENet 实现 + CliManager）
-│   ├── CliManager.h/.cpp      # 会话/菜单/窗口管理；GL 上下文由 render/gl 创建
+│   ├── CliManager.h/.cpp      # 会话/菜单/窗口管理；持久 Vulkan 上下文由 render/vk/VkApp 创建
 │   ├── World.h/.cpp           # 顶层世界：主循环、子系统编排、输入分发
 │   ├── Player.h/.cpp          # 玩家：相机、物理、移动、交互、物品栏、光标携带栈
 │   ├── Camera.h/.cpp          # 摄像机
-│   ├── core.h / Data.h        # 无 GL 依赖的基础公共头 / 全局常量与顶点数据
+│   ├── core.h / Data.h        # 无 GPU API 依赖的基础公共头 / 全局常量与顶点数据
 │   ├── Handles.h              # API 中立资源句柄（TextureHandle 等）
 │   ├── RuntimeConfig.h/.cpp   # 运行时配置（读 runtime_config.json）
 │   ├── chunk/                 # CPU 区块系统（ChunkManager / Chunk / Section / WorkerPool / BlockType）
 │   │   └── light/             # 体素光照 CPU 数据/算法（LightSource / LightCache / LightPropagation）
-│   ├── render/                # 渲染层：唯一允许出现 OpenGL API 的目录
-│   │   ├── RenderSystem.h/.cpp / VirtualShadowMap / BlockOutlineRenderer / ShadowConfig
-│   │   ├── gl/                # GL 后端：GLContext / Shader / TextureMgr / BakedGpuMesh
-│   │   ├── chunk/             # ChunkRenderer（GPU arena/上传/剔除/SSBO）+ ChunkArena
-│   │   ├── ui/                # UIRenderer（遍历 src/UI 数据层绘制）
-│   │   ├── item/              # ItemModel / BlockItemModel（GPU 模型）
-│   │   ├── model/             # Model / Mesh / PlayerModelRenderer（GPU 模型渲染）
-│   │   ├── particle/          # 粒子系统（GPU / ECS）
-│   │   └── debug/             # TestLights（测试灯光实体，受 IMC_TEST_HARNESS 控制）
+│   ├── render/                # 渲染层
+│   │   ├── RenderSystem.h/.cpp # 后端中立门面（委托 VkRenderSystem）
+│   │   ├── ShadowConfig.h / debug/（TestLights 数据层、ShadowDebugContext）
+│   │   └── vk/                # 唯一允许出现 Vulkan API 的目录
+│   │       ├── core/（VkContext / VkSwapchain / VkApp / VkShader）、util/（VkUtils / VkResource / VkPipelineBuilder / VkDescriptorAllocator / VkUploadManager / …）
+│   │       ├── chunk/          # VkChunkArena / VkChunkRenderer（G-Buffer、深度、逐实例绘制、视锥剔除）
+│   │       ├── passes/         # VkAoPass / VkShadowPass / VkVirtualShadowMap / VkTaaPass
+│   │       ├── objects/        # VkTextureMgr / VkForwardRenderer（模型/物品/掉落物/描边/测试灯光/粒子/图标）
+│   │       └── ui/             # VkUIRenderer（UI 批处理）/ VkImGuiBackend（F1 调试面板）
 │   ├── net/                   # 局域网联机（NetManager / Transport / Message / ChunkSync / Player / Object）
 │   ├── save/                  # 世界存档（ChunkSaveManager / RegionFile）
 │   ├── generate/              # 地形生成（Noise / TerrainGenerator）
 │   ├── collision/             # 碰撞检测（AABB / Ray / PhysicsConstants）
 │   ├── model/                 # CPU 模型/动画（PlayerModel / PlayerAnimator / SkinManager / PlayerHandConfig）
 │   ├── item/                  # 物品数据与逻辑（Item / ItemDefinition / ItemStack / ItemRegistry / ItemFactory / HeldDisplayRegistry / DroppedItem*）
-│   ├── UI/                    # UI 数据/布局/交互（UIManager / UIHotbar / UIInventory / UISlot / UINumber，无 GL）
+│   ├── UI/                    # UI 数据/布局/交互（UIManager / UIHotbar / UIInventory / UISlot / UINumber，无 GPU API）
 │   └── debug/                 # 调试/测试数据与工具（DebugUI / Profiler / HotReload / TestHarness / AutomationServer / RenderDocCapture / TestHarnessConfig.h）
-├── third_party/               # 第三方库（jsoncpp / enet / lz4 / entt / imgui / stb / renderdoc；后续 Vulkan 库）
+├── third_party/               # 第三方库（vulkan / jsoncpp / enet / lz4 / entt / imgui / stb / renderdoc）
 ├── scripts/                   # 联机测试脚本（test_*.bat）
-├── shader/                    # GLSL 着色器（g_buffer / hbao / shadow / deferred_lighting / item / block_item / …）
+├── shader/                    # Vulkan GLSL（shader/vk/）+ 离线编译产物（shader/spv/，构建时由 tools/compile_shaders.py 生成）
 ├── assets/                    # 资源
 │   ├── textures/              # 纹理贴图（textures_config.json 配置）
 │   ├── model/                 # 模型与皮肤
@@ -250,8 +251,8 @@ iMc/
 简要来说：
 
 - **区块三阶段管线**：worker 先生成纯方块数据（Task 1），待自身和 4 个邻居方块数据齐备后，再由 worker 一次性构建含跨区块边界的完整网格（Task 2），待自身和 8 个 Moore 邻居全部 loaded 后由 worker 做 9 区块完整光照 BFS（Task 3）。主线程仅按帧配额集成结果，避免卡顿尖峰。
-- **GPU 实例 arena**：size-class 分配器管理一个大 VBO，每 section 占一个 slot；改方块走增量 patch，区块远离则驱逐 slot。光照用独立 SSBO（binding=2 光照数据 + binding=3 section 查找表），脏 section 精确跟踪增量上传。
-- **渲染**：每帧 `ChunkManager::update` 先于 `RenderSystem::render`——这是增量上传安全的承重前提。
+- **GPU 实例 arena**：size-class 分配器管理一个大 VBO，每 section 占一个 slot；改方块走增量 staging 拷贝，区块远离则驱逐 slot。光照用独立 SSBO（binding=2 光照数据 + binding=3 section 查找表），脏 section 精确跟踪增量上传。
+- **渲染**：每帧 `ChunkManager::update` 先于 `RenderSystem::render`——增量上传与同步安全的前提；render 开头 `ChunkRenderer::sync` 完成上传/剔除/draw list 构建，再录制各 pass 并单次提交。
 
 ## 许可与说明
 

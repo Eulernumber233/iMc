@@ -106,6 +106,23 @@ def generate(run_dir: str | Path, build_result: Optional[dict[str, Any]] = None)
                          f"`{Path(t['heatmap']).name}` |")
         lines.append("")
 
+    if result.get("flights"):
+        lines.append("## Far-flight performance (movement & recovery)")
+        lines.append("| name | flight_sec | flight_fps | avg_ms | p99_ms | max_ms | over20 | "
+                     "end_dist_chunks | recovery_fps_min | settle_sec | final_fps |")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+        for fl in result["flights"]:
+            ft = fl.get("flight", {}) or {}
+            fv = fl.get("final", {}) or {}
+            lines.append(
+                f"| {fl.get('name')} | {fl.get('flight_sec')} | "
+                f"{float(ft.get('fps_avg', 0)):.1f} | {float(ft.get('avg_ms', 0)):.2f} | "
+                f"{float(ft.get('p99_ms', 0)):.2f} | {float(ft.get('max_ms', 0)):.2f} | "
+                f"{ft.get('over_20ms')} | {fl.get('end_distance_chunks')} | "
+                f"{float(fl.get('recovery_fps_min', 0)):.1f} | {fl.get('settle_sec')} | "
+                f"{float(fv.get('fps_avg', 0)):.1f} |")
+        lines.append("")
+
     if result.get("diffs"):
         lines.append("## A/B image diffs")
         lines.append("| name | mean_abs_diff | max_abs_diff | changed>8 ratio | heatmap |")

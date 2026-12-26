@@ -14,8 +14,7 @@ struct CmdlineArgs {
     std::string worldName;
     int winPosX = -1;
     int winPosY = -1;
-    std::string renderBackend;   // --render-backend opengl|vulkan（空 = 使用 runtime_config）
-    std::string vkScreenshot;    // --vk-screenshot <path>：Vulkan 骨架截图后退出（调试）
+    std::string vkScreenshot;    // --vk-screenshot <path>：Vulkan 截图后退出（调试）
 
 #if IMC_TEST_HARNESS
     // 自动化测试启动参数（不影响未传这些参数时的行为）。
@@ -32,6 +31,7 @@ struct CmdlineArgs {
     float    fixedDt = 1.0f / 60.0f;
     float    exitAfterSeconds = -1.0f;  // --exit-after
     bool     lockInput = false;         // --lock-input：自动化时忽略物理输入
+    std::string vkScreenshotPass = "final"; // --vk-screenshot-pass <pass>
 #endif
 };
 
@@ -69,5 +69,4 @@ private:
 
     int m_winPosX = -1, m_winPosY = -1;
     bool m_glfwInitialized = false;
-    GLFWwindow* m_persistentCtx = nullptr;
 };

@@ -73,6 +73,7 @@ class ScenarioRunner:
         self.temporal: list[dict[str, Any]] = []
         self.diffs: list[dict[str, Any]] = []
         self.captures: list[dict[str, Any]] = []
+        self.flights: list[dict[str, Any]] = []
         self.assertions: list[dict[str, Any]] = []
         self.assert_specs: list[dict[str, Any]] = []
         self.warnings: list[str] = []
@@ -175,6 +176,9 @@ class ScenarioRunner:
             return
         if "path" in step:
             self.run_path(step["path"] or {})
+            return
+        if "flight" in step:
+            self.run_flight(step["flight"] or {})
             return
         if "build" in step:
             self.run_build(step["build"] or {})
@@ -388,6 +392,134 @@ class ScenarioRunner:
                     "pass": v.get("temporal_pass", "final"),
                 })
 
+    def run_flight(self, spec: dict[str, Any]) -> None:
+        """远离原点长距离直线飞行性能门禁：记录全路程帧时间 + 到达后恢复情况。
+
+        spec: name, start[x,y,z], distance(沿 +X), duration_sec(真实时间推进，模拟移动速度)
+              或 frames(按帧推进), recovery_sec, shadow_mode(-1保持默认), yaw/pitch,
+              min_end_distance_chunks(默认20), recovery_fps_window_sec(default 1.0)。
+        把飞行/恢复/最终稳态的 trace 写入 self.flights，并追加 metrics 记录供报告汇总。
+        """
+        name = spec.get("name", "flight")
+        start = [float(x) for x in (spec.get("start") or [-100.0, 120.0, -100.0])]
+        distance = float(spec.get("distance", 500.0))
+        end = [start[0] + distance, start[1], start[2]]
+        yaw = float(spec.get("yaw", 0.0))
+        pitch = float(spec.get("pitch", -28.0))
+        frames = int(spec.get("frames", 1200))
+        duration_sec = float(spec.get("duration_sec", 0.0) or 0.0)
+        recovery_sec = float(spec.get("recovery_sec", 4.0))
+        shadow_mode = int(spec.get("shadow_mode", -1))
+        min_end_chunks = float(spec.get("min_end_distance_chunks", 20.0))
+        settle_timeout = float(spec.get("settle_timeout_sec", 20.0))
+
+        self.cmd({"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000})
+        self.cmd({"cmd": "time.set", "hours": 9.0, "freeze": True})
+        self.cmd({"cmd": "player.spectator", "enabled": True})
+        if shadow_mode >= 0:
+            self.cmd({"cmd": "config.set", "key": "shadow_mode", "value": shadow_mode})
+            self.cmd({"cmd": "wait", "frames": 60})
+        self.cmd({"cmd": "camera.set", "eye": start, "yaw": yaw, "pitch": pitch,
+                  "spectator": True})
+        # 等起点区域加载稳定
+        self.cmd({"cmd": "wait_until", "loaded_chunks": int(spec.get("settle_chunks", 1089)),
+                  "timeout_ms": int(settle_timeout * 1000)})
+        self.cmd({"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0,
+                  "pending_light_changes": 0, "timeout_ms": int(settle_timeout * 1000)})
+        self.cmd({"cmd": "wait", "frames": 30})
+        st0 = self.cmd({"cmd": "stats"})["result"]
+        t_start0 = time.time()
+        self.metrics.append({"checkpoint": f"{name}_start", "result": st0})
+        self.metrics_log.write(json.dumps({"checkpoint": f"{name}_start", "result": st0},
+                                          ensure_ascii=False) + "\n")
+        self.metrics_log.flush()
+
+        # 飞行阶段
+        self.cmd({"cmd": "trace.start"})
+        anim = {"cmd": "camera.animate", "async": True, "frames": frames,
+                "from_eye": start, "to_eye": end,
+                "from_yaw": yaw, "to_yaw": yaw,
+                "from_pitch": pitch, "to_pitch": pitch}
+        if duration_sec > 0:
+            anim["duration_sec"] = duration_sec
+        self.cmd(anim)
+        timeline = []
+        last_sample = 0.0
+        flight_start = time.time()
+        while time.time() - flight_start < 600.0:
+            st = self.cmd({"cmd": "stats"})["result"]
+            now = time.time()
+            if now - last_sample >= 1.0:
+                last_sample = now
+                timeline.append({"t": round(now - flight_start, 2),
+                                 "fps": round(float(st.get("fps", 0.0)), 1),
+                                 "chunks": st.get("chunks")})
+            if not st.get("anim_running", False):
+                break
+            self.cmd({"cmd": "wait", "frames": 15})
+        flight_trace = self.cmd({"cmd": "trace.stop", "include_samples": False})["result"]
+        flight_sec = time.time() - flight_start
+        self.log(f"[flight] {name}: flight {flight_sec:.2f}s fps={flight_trace.get('fps_avg', 0):.1f} "
+                 f"avg={flight_trace.get('avg_ms', 0):.2f}ms p99={flight_trace.get('p99_ms', 0):.2f}ms "
+                 f"max={flight_trace.get('max_ms', 0):.2f}ms over20={flight_trace.get('over_20ms')}")
+
+        # 到达后恢复观察：每窗口统计 FPS 与 chunks；记录首次 active>=1089 的时间
+        recovery = []
+        settle_sec = None
+        rec_start = time.time()
+        while time.time() - rec_start < recovery_sec:
+            w0 = time.time()
+            self.cmd({"cmd": "trace.start"})
+            while time.time() - w0 < 1.0:
+                self.cmd({"cmd": "wait", "frames": 15})
+            tr = self.cmd({"cmd": "trace.stop"})["result"]
+            st = self.cmd({"cmd": "stats"})["result"]
+            c = st.get("chunks", {})
+            t_rel = time.time() - rec_start
+            if settle_sec is None and int(c.get("active", 0)) >= int(spec.get("settle_chunks", 1089)):
+                settle_sec = round(t_rel, 2)
+            rec = {"t": round(t_rel, 2), "fps": round(float(tr.get("fps_avg", 0.0)), 1),
+                   "avg_ms": round(float(tr.get("avg_ms", 0.0)), 2),
+                   "p99_ms": round(float(tr.get("p99_ms", 0.0)), 2),
+                   "max_ms": round(float(tr.get("max_ms", 0.0)), 2),
+                   "chunks": c, "fps_stat": st.get("fps")}
+            recovery.append(rec)
+            self.metrics.append({"checkpoint": f"{name}_recovery_{len(recovery)}",
+                                 "result": {**st, "fps": rec["fps"]}})
+            self.metrics_log.write(json.dumps(
+                {"checkpoint": f"{name}_recovery_{len(recovery)}",
+                 "result": {"fps": rec["fps"], "chunks": c}}, ensure_ascii=False) + "\n")
+            self.metrics_log.flush()
+            self.log(f"[flight] {name}: recovery t={t_rel:.1f}s fps={rec['fps']:.1f} "
+                     f"loaded={c.get('loaded')} active={c.get('active')} "
+                     f"mesh_in_flight={c.get('mesh_in_flight')}")
+
+        # 最终稳态 trace
+        w0 = time.time()
+        self.cmd({"cmd": "trace.start"})
+        while time.time() - w0 < 2.0:
+            self.cmd({"cmd": "wait", "frames": 15})
+        final_trace = self.cmd({"cmd": "trace.stop"})["result"]
+        stf = self.cmd({"cmd": "stats"})["result"]
+        self.log(f"[flight] {name}: final fps={final_trace.get('fps_avg', 0):.1f} "
+                 f"p99={final_trace.get('p99_ms', 0):.2f}ms")
+
+        end_chunks_from_origin = max(abs(end[0]), abs(end[2])) / 16.0
+        rec_fps = [r["fps"] for r in recovery]
+        recov_min = min(rec_fps) if rec_fps else 0.0
+        recov_last = rec_fps[-1] if rec_fps else 0.0
+        record = {
+            "name": name, "start": start, "end": end, "distance": distance,
+            "duration_sec": duration_sec, "frames": frames, "shadow_mode": shadow_mode,
+            "flight_sec": round(flight_sec, 2), "flight": flight_trace,
+            "timeline": timeline, "recovery": recovery,
+            "recovery_fps_min": recov_min, "recovery_fps_last": recov_last,
+            "settle_sec": settle_sec, "final": final_trace,
+            "final_stats": stf.get("chunks"),
+            "end_distance_chunks": round(end_chunks_from_origin, 2),
+        }
+        self.flights.append(record)
+
     def run_path(self, spec: dict[str, Any]) -> None:
         """沿一条直线偏移路径移动相机，在每个采样点截图（抓移动中的阴影/条纹）。"""
         name = spec.get("name", "path")
@@ -493,7 +625,9 @@ class ScenarioRunner:
                     {"required": spec["max_temporal_p99"], "actual": worst})
             if "no_gl_errors" in spec:
                 n = summary.get("gl_error_count", 0)
-                add("no_gl_errors", n == 0, {"gl_error_count": n})
+                nv = summary.get("validation_error_count", 0)
+                add("no_gl_errors", n == 0 and nv == 0,
+                    {"gl_error_count": n, "validation_error_count": nv})
             if "min_chunks_loaded" in spec:
                 v = summary.get("chunks_loaded")
                 ok = bool(v and v["max"] >= int(spec["min_chunks_loaded"]))
@@ -546,6 +680,42 @@ class ScenarioRunner:
                     worst = max((p["mean_delta"] for p in pairs), default=0.0)
                     add("max_shadowvis_delta", bool(pairs) and worst <= limit,
                         {"required": limit, "actual": worst, "pairs": pairs})
+            if any(k in spec for k in ("flight_fps_min", "flight_p99_ms_max",
+                                        "flight_recovery_fps_min", "flight_settle_sec_max",
+                                        "flight_end_distance_chunks_min",
+                                        "flight_max_ms_max")):
+                fl = self.flights[-1] if self.flights else None
+                if not fl:
+                    add("flight_assertions", False, {"error": "no flight step executed"})
+                else:
+                    if "flight_fps_min" in spec:
+                        v = float(fl["flight"].get("fps_avg", 0.0))
+                        add("flight_fps_min", v >= float(spec["flight_fps_min"]),
+                            {"required": spec["flight_fps_min"], "actual": round(v, 1)})
+                    if "flight_p99_ms_max" in spec:
+                        v = float(fl["flight"].get("p99_ms", 0.0))
+                        add("flight_p99_ms_max", v <= float(spec["flight_p99_ms_max"]),
+                            {"required": spec["flight_p99_ms_max"], "actual": round(v, 2)})
+                    if "flight_max_ms_max" in spec:
+                        v = float(fl["flight"].get("max_ms", 0.0))
+                        add("flight_max_ms_max", v <= float(spec["flight_max_ms_max"]),
+                            {"required": spec["flight_max_ms_max"], "actual": round(v, 2)})
+                    if "flight_recovery_fps_min" in spec:
+                        v = float(fl.get("recovery_fps_min", 0.0))
+                        add("flight_recovery_fps_min", v >= float(spec["flight_recovery_fps_min"]),
+                            {"required": spec["flight_recovery_fps_min"], "actual": round(v, 1),
+                             "recovery": [r["fps"] for r in fl.get("recovery", [])]})
+                    if "flight_settle_sec_max" in spec:
+                        v = fl.get("settle_sec")
+                        ok = v is not None and float(v) <= float(spec["flight_settle_sec_max"])
+                        add("flight_settle_sec_max", ok,
+                            {"required": spec["flight_settle_sec_max"], "actual": v})
+                    if "flight_end_distance_chunks_min" in spec:
+                        v = float(fl.get("end_distance_chunks", 0.0))
+                        add("flight_end_distance_chunks_min",
+                            v >= float(spec["flight_end_distance_chunks_min"]),
+                            {"required": spec["flight_end_distance_chunks_min"],
+                             "actual": v, "end": fl.get("end")})
             if "vsm_csm_fps_ratio_min" in spec:
                 import statistics
                 csm_vals, vsm_vals = [], []
@@ -584,6 +754,21 @@ class ScenarioRunner:
                     add("shadowvis_delta_max", False,
                         {"error": "missing *_csm / *_vsm shadowvis shots"})
 
+        # Vulkan Validation Error 在 harness 层统一视为门禁错误（GL 后端该列表恒空）
+        vcount = summary.get("validation_error_count", 0)
+        add("no_validation_errors", vcount == 0, {"validation_error_count": vcount})
+        if vcount > 0:
+            msgs = []
+            for m in self.metrics:
+                res = m.get("result") or {}
+                ve = res.get("validation_errors")
+                if isinstance(ve, list):
+                    msgs.extend(str(x) for x in ve)
+            detail = f"validation_errors 非空: {vcount} 条"
+            if msgs:
+                detail += f"（首条: {msgs[0]}）"
+            self.errors.append(detail)
+
         # 没有显式断言时，至少保证不崩、不是黑屏
         if not self.assert_specs:
             self.evaluate_assertions_default()
@@ -612,6 +797,7 @@ class ScenarioRunner:
             "temporal": self.temporal,
             "diffs": self.diffs,
             "captures": self.captures,
+            "flights": self.flights,
             "assertions": self.assertions,
             "warnings": self.warnings,
             "errors": self.errors,

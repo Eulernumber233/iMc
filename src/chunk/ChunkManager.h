@@ -148,6 +148,15 @@ public:
 
     uint32_t getVisibilityGeneration() const { return m_visGeneration; }
 
+    // 诊断：worker 池任务耗时/队列（harness stats 用）
+    const ChunkWorkerPool& getWorkerPool() const { return m_workerPool; }
+    size_t getPendingBlockDataCount() const { return m_pendingBlockData.size(); }
+    size_t getPendingMeshResultCount() const { return m_pendingMeshResults.size(); }
+    size_t getPendingLightResultCount() const { return m_pendingLightResults.size(); }
+    size_t getMissingQueueSize() const { return m_missingQueue.size(); }
+    size_t getMissingCursor() const { return m_missingCursor; }
+    bool getNeedChunkScan() const { return m_needChunkScan; }
+
     // 网络导入（客户端）：把单 chunk 的「已序列化+LZ4 压缩」字节投递到 worker 线程，
     // 由 worker 解压 + 切片成 BlockBox（绕过地形生成），产出走 block 完成队列、与本地生成
     // 同一条 integrateBlockData 路径落入 m_blockReady。主线程在此只做一次 in-flight 标记 +
@@ -254,9 +263,9 @@ private:
     // 运行时从 RuntimeConfig.retainMarginChunks 读，按内存预算可调。见 m_retainMargin。
 
     // 每帧最多处理多少个 Task 1 / Task 2 / Task 3 结果（分摊多 worker 同时完成的尖峰）
-    static constexpr int MAX_BLOCK_INTEGRATE_PER_FRAME = 8;
-    static constexpr int MAX_MESH_INTEGRATE_PER_FRAME = 4;
-    static constexpr int MAX_LIGHT_INTEGRATE_PER_FRAME = 2;
+    static constexpr int MAX_BLOCK_INTEGRATE_PER_FRAME = 16;
+    static constexpr int MAX_MESH_INTEGRATE_PER_FRAME = 8;
+    static constexpr int MAX_LIGHT_INTEGRATE_PER_FRAME = 4;
 
     // 网络请求超时（秒），超时后允许重新请求
     static constexpr double INFLIGHT_TIMEOUT_SEC = 5.0;
@@ -272,7 +281,7 @@ private:
     float  m_autoSaveTimer = 0.0f;
     // 远距离卸载降频：chunk 不会一帧内跑到卸载半径外，无需每帧扫全部 loaded chunk。
     float  m_unloadTimer = 0.0f;
-    static constexpr float UNLOAD_CHECK_INTERVAL_SEC = 0.5f;
+    static constexpr float UNLOAD_CHECK_INTERVAL_SEC = 0.25f;
 
     // 仍处于 BLOCK_READY（未 loaded、无 mesh）但被网络改动过的 chunk，
     // 需要在自动保存/退出时落盘。loaded chunk 由 Chunk::isSaveDirty 跟踪，
@@ -311,6 +320,11 @@ private:
 
     // 是否需要扫描缺失 chunk
     bool m_needChunkScan = true;
+    // 单中心本地模式的缺失 chunk 队列（按环由近及远，重复扫描 O(N) 降为 O(1)/次）
+    std::vector<glm::ivec2> m_missingQueue;
+    size_t m_missingCursor = 0;
+    void rebuildMissingQueue();
+    void pruneStaleWork();
 
     // ── 光源系统 ──────────────────────────────────────────────────
     // 光照缓存：sectionKey → SectionLightCache
@@ -380,6 +394,10 @@ private:
     void unloadDistantChunks();
     void saveChunkToDisk(Chunk* chunk);
     void doAutoSave();
+    // 分帧预算版自动存档（每帧最多存 2 个 chunk / 约 1.5ms，避免一次性冻结上百毫秒）
+    void doAutoSaveStep();
+    bool m_autoSaveActive = false;
+    bool m_unloadBacklog = false;
 
     void linkNeighbors(Chunk* newChunk);
 };

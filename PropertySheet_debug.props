@@ -4,12 +4,12 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <ExecutablePath>$(ExecutablePath)</ExecutablePath>
-    <IncludePath>$(ProjectDir)third_party;$(ProjectDir)third_party\vulkan\volk;$(ProjectDir)third_party\vulkan\vma;$(ProjectDir)third_party\vulkan\vkbootstrap;$(ProjectDir)third_party\vulkan\spirv-reflect;$(ProjectDir)third_party\vulkan\spirv-reflect\include;$(VULKAN_SDK)\Include;D:\library\libjson\include;D:\library\assimp-6.0.2\include;D:\library\glm\glm-master;D:\library\glew-2.2.0\bin\include;D:\library\glfw\bin\include;$(IncludePath)</IncludePath>
-    <LibraryPath>$(VULKAN_SDK)\Lib;D:\library\libjson\lib;D:\library\assimp-6.0.2\lib\Debug;D:\library\glew-2.2.0\bin\lib\Debug;D:\library\glfw\bin\Debug;$(LibraryPath)</LibraryPath>
+    <IncludePath>$(ProjectDir)third_party;$(ProjectDir)third_party\vulkan\volk;$(ProjectDir)third_party\vulkan\vma;$(ProjectDir)third_party\vulkan\vkbootstrap;$(ProjectDir)third_party\vulkan\spirv-reflect;$(ProjectDir)third_party\vulkan\spirv-reflect\include;$(VULKAN_SDK)\Include;D:\library\libjson\include;D:\library\assimp-6.0.2\include;D:\library\glm\glm-master;D:\library\glfw\bin\include;$(IncludePath)</IncludePath>
+    <LibraryPath>$(VULKAN_SDK)\Lib;D:\library\libjson\lib;D:\library\assimp-6.0.2\lib\Debug;D:\library\glfw\bin\Debug;$(LibraryPath)</LibraryPath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <Link>
-      <AdditionalDependencies>glew32d.lib;glfw3.lib;opengl32.lib;vulkan-1.lib;assimp-vc143-mtd.lib;unit.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>glfw3.lib;vulkan-1.lib;assimp-vc143-mtd.lib;unit.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreBuildEvent>
       <Command>xcopy /y "$(ProjectDir)\bin\debug\*.dll" "$(TargetDir)"

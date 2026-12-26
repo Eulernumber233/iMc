@@ -148,6 +148,7 @@ void VkVirtualShadowMap::shutdown() {
     m_poolSampler = VK_NULL_HANDLE;
     for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
         SlotData& s = m_slots[slot];
+        s.descCacheValid = false;
         s.markSet0 = VK_NULL_HANDLE;
         s.markSet1 = VK_NULL_HANDLE;
         s.visSet0 = VK_NULL_HANDLE;
@@ -195,6 +196,7 @@ void VkVirtualShadowMap::shutdown() {
     m_staticSkipFrames = 0;
     m_lastCamPos = glm::vec3(1e30f);
     m_lastLightDir = glm::vec3(0.0f);
+    m_lastView = glm::mat4(1.0f);
     m_initialized = false;
 }
 
@@ -393,6 +395,7 @@ void VkVirtualShadowMap::destroySlotResources() {
         s.markReadback.destroy();
         s.indirect.destroy();
         s.sectionBases.destroy();
+        s.descCacheValid = false;
     }
 }
 
@@ -452,6 +455,7 @@ void VkVirtualShadowMap::destroyConfigResources() {
             m_slots[slot].markReadback.destroy();
             m_slots[slot].uploadedTableVersion = 0;
             m_slots[slot].markPending = false;
+            m_slots[slot].descCacheValid = false;
         }
     } else {
         m_poolTex = GpuImage{};
@@ -566,6 +570,7 @@ bool VkVirtualShadowMap::ensureResources() {
         lv.dirty.clear();
         lv.ranges.clear();
         lv.buckets.assign(n, std::vector<uint32_t>());
+        lv.bucketValid.assign(n, (uint8_t)0);
         lv.stats = Stats{};
     }
 
@@ -879,11 +884,28 @@ void VkVirtualShadowMap::finalizeSlot(uint32_t slot, const glm::mat4& view,
         s.uploadedTableVersion = m_tableVersion;
     }
 
-    writeMarkSet0(slot);
-    writeMarkSet1(slot);
-    writeVisSet0(slot);
-    writeVisSet1(slot);
-    writeDepthSet(slot, chunkRenderer);
+    // 描述符只在绑定句柄变化时重写（每帧写 5 个 set 在 Debug/Validation 下开销可观）
+    const VkBuffer quadBuf = chunkRenderer.quadTableBuffer();
+    const VkImageView poolView = m_poolTex.valid() ? m_poolTex.view() : VK_NULL_HANDLE;
+    const bool descChanged = !s.descCacheValid
+        || s.dMarkUbo != s.markUbo.buffer() || s.dVisUbo != s.visUbo.buffer()
+        || s.dPageTable != s.pageTableSSBO.buffer() || s.dRequest != s.requestSSBO.buffer()
+        || s.dIndirect != s.indirect.buffer() || s.dBases != s.sectionBases.buffer()
+        || s.dBasesSize != s.sectionBases.size() || s.dQuadTable != quadBuf
+        || s.dDepth != s.depthView || s.dNormal != s.normalView || s.dPool != poolView;
+    if (descChanged) {
+        writeMarkSet0(slot);
+        writeMarkSet1(slot);
+        writeVisSet0(slot);
+        writeVisSet1(slot);
+        writeDepthSet(slot, chunkRenderer);
+        s.dMarkUbo = s.markUbo.buffer(); s.dVisUbo = s.visUbo.buffer();
+        s.dPageTable = s.pageTableSSBO.buffer(); s.dRequest = s.requestSSBO.buffer();
+        s.dIndirect = s.indirect.buffer(); s.dBases = s.sectionBases.buffer();
+        s.dBasesSize = s.sectionBases.size(); s.dQuadTable = quadBuf;
+        s.dDepth = s.depthView; s.dNormal = s.normalView; s.dPool = poolView;
+        s.descCacheValid = true;
+    }
 }
 
 // ============================================================================
@@ -920,6 +942,7 @@ void VkVirtualShadowMap::rebuildLevelMatrices(const glm::vec3& camPos,
         rebuildLevelMatrix(m_levels[i], camPos, lightDir);
         m_levels[i].basePageX = 0;
         m_levels[i].basePageY = 0;
+        std::fill(m_levels[i].bucketValid.begin(), m_levels[i].bucketValid.end(), (uint8_t)0);
     }
     m_matricesReady = true;
 }
@@ -1003,6 +1026,7 @@ void VkVirtualShadowMap::shiftLevel(LevelState& lv, int dxPages, int dyPages) {
 
     lv.basePageX += dxPages;
     lv.basePageY += dyPages;
+    std::fill(lv.bucketValid.begin(), lv.bucketValid.end(), (uint8_t)0);
     lv.tableDirty = true;
     m_tableNeedsUpload = true;
 }
@@ -1070,12 +1094,17 @@ void VkVirtualShadowMap::selectPagesFrustumAll(const glm::mat4& view, const glm:
 }
 
 void VkVirtualShadowMap::sortRequestedPagesByDistance(const glm::vec3& camPos) {
+    // 距离在排序前只算一次（旧实现比较器里反复做矩阵变换，O(N log N) 次）
+    std::vector<std::pair<float, uint32_t>> keyed;
     for (int i = 0; i < m_levelCount; ++i) {
         LevelState& lv = m_levels[i];
-        if (lv.requested.size() < 2) continue;
+        const size_t n = lv.requested.size();
+        if (n < 2) continue;
         const float halfExtent = lv.extent * 0.5f;
         const glm::mat4 invView = glm::inverse(lv.lightView);
-        auto dist2 = [&](uint32_t page) {
+        keyed.clear();
+        keyed.reserve(n);
+        for (uint32_t page : lv.requested) {
             const int px = (int)(page % m_pagesPerAxis);
             const int py = (int)(page / m_pagesPerAxis);
             const glm::vec3 ls(
@@ -1084,10 +1113,13 @@ void VkVirtualShadowMap::sortRequestedPagesByDistance(const glm::vec3& camPos) {
                 0.0f);
             const glm::vec3 wp = glm::vec3(invView * glm::vec4(ls, 1.0f));
             const glm::vec3 d = wp - camPos;
-            return glm::dot(d, d);
-        };
-        std::sort(lv.requested.begin(), lv.requested.end(),
-                  [&](uint32_t a, uint32_t b) { return dist2(a) < dist2(b); });
+            keyed.emplace_back(glm::dot(d, d), page);
+        }
+        std::sort(keyed.begin(), keyed.end(),
+                  [](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) {
+                      return a.first < b.first;
+                  });
+        for (size_t k = 0; k < n; ++k) lv.requested[k] = keyed[k].second;
     }
 }
 
@@ -1112,6 +1144,14 @@ bool VkVirtualShadowMap::consumeMark(uint32_t slot) {
 
     const int P = m_pagesPerAxis;
     const int dilation = std::max(0, RuntimeConfig::get().vsmPageDilation);
+
+    // 相机/太阳大幅跳变（传送、快速飞行）时旧标记整体越界：放弃消费，
+    // 让调用方回退到 CPU 视锥选页（否则 requested 变空 + 静态早退会持续缺页）。
+    for (int L = 0; L < m_levelCount; ++L) {
+        const int dx = s.markBasePageX[L] - m_levels[L].basePageX;
+        const int dy = s.markBasePageY[L] - m_levels[L].basePageY;
+        if (std::abs(dx) >= P || std::abs(dy) >= P) return false;
+    }
 
     for (int L = 0; L < m_levelCount; ++L) {
         LevelState& lv = m_levels[L];
@@ -1167,6 +1207,9 @@ void VkVirtualShadowMap::resetLevelCache(LevelState& lv) {
 }
 
 void VkVirtualShadowMap::resetPageCache() {
+    for (int i = 0; i < m_levelCount; ++i) {
+        std::fill(m_levels[i].bucketValid.begin(), m_levels[i].bucketValid.end(), (uint8_t)0);
+    }
     for (int i = 0; i < m_levelCount; ++i) resetLevelCache(m_levels[i]);
     m_freePhys.clear();
     m_freePhys.reserve((size_t)m_poolPagesEff);
@@ -1214,6 +1257,7 @@ void VkVirtualShadowMap::invalidatePagesForAABB(const glm::vec3& lo, const glm::
         for (int py = py0; py <= py1; ++py)
             for (int px = px0; px <= px1; ++px) {
                 const size_t v = (size_t)py * m_pagesPerAxis + px;
+                if (v < lv.bucketValid.size()) lv.bucketValid[v] = 0;  // 几何变化 → 需重建静态桶
                 if (lv.vToPhys[v] >= 0) {
                     lv.valid[v] = 0;
                     m_tableNeedsUpload = true;
@@ -1276,7 +1320,9 @@ void VkVirtualShadowMap::updatePageCache() {
         uint32_t reused = 0, dirtyWithCasters = 0;
         for (size_t pi = 0; pi < lv.requested.size(); ++pi) {
             const uint32_t page = lv.requested[pi];
-            const bool hasCasters = !lv.buckets[page].empty() || lv.dynamic[page] != 0;
+            // valid 页的 buckets 本帧不重建（为空），直接视为有 caster（仅用于 reused 统计）
+            const bool hasCasters = lv.valid[page]
+                || !lv.buckets[page].empty() || lv.dynamic[page] != 0;
             int32_t phys = lv.vToPhys[page];
 
             if (phys >= 0) {
@@ -1390,12 +1436,81 @@ void VkVirtualShadowMap::binSectionToPages(LevelState& lv, uint32_t casterIndex,
 
 void VkVirtualShadowMap::buildPageBuckets(const bool* levelNeedsWork) {
     PROFILE_SCOPE("vsm.buildPageBuckets");
+    constexpr float kHalfDiagonal = 8.0f * 1.7320508f;
+    const int P = m_pagesPerAxis;
+    std::vector<uint32_t> needed;
+    std::vector<glm::vec2> casterXY;
     for (int L = 0; L < m_levelCount; ++L) {
         if (!levelNeedsWork[L]) continue;
         LevelState& lv = m_levels[L];
         for (auto& bucket : lv.buckets) bucket.clear();
-        for (uint32_t i = 0; i < (uint32_t)m_casters.size(); ++i)
-            binSectionToPages(lv, i, m_casters[i].origin);
+        if (m_casters.empty()) continue;
+
+        // 只有「尚未映射 or 已失效」的请求页需要重建桶；已 valid 的页本帧复用缓存，
+        // 不需要知道它有哪些 caster（updatePageCache 对 valid 页直接计 reused）。
+        needed.clear();
+        for (uint32_t page : lv.requested) {
+            if (lv.vToPhys[page] >= 0 && lv.valid[page]) continue;
+            if (page < lv.bucketValid.size() && lv.bucketValid[page]) continue;
+            needed.push_back(page);
+            if (page < lv.buckets.size()) lv.buckets[page].clear();
+        }
+        if (needed.empty()) continue;
+
+        const float halfExtent = lv.extent * 0.5f;
+        const float pw = lv.pageWorld;
+        const size_t casterCount = m_casters.size();
+
+        // caster 中心到光空间的变换每级每帧只算一次（旧逐页循环里重复做矩阵乘法）
+        casterXY.resize(casterCount);
+        for (size_t i = 0; i < casterCount; ++i) {
+            const glm::vec3 center = m_casters[i].origin + glm::vec3(8.0f);
+            const glm::vec3 lc = glm::vec3(lv.lightView * glm::vec4(center, 1.0f));
+            casterXY[i] = glm::vec2(lc.x, lc.y);
+        }
+
+        if (needed.size() <= 8) {
+            // 少量缺页（移动中的常态，典型 1~5 页）：逐页遍历 caster 的预变换坐标做 AABB 测试，
+            // 只做 neededPages × casters 次轻量比较，避免每帧把全部 caster 分桶到所有页。
+            for (uint32_t page : needed) {
+                const int px = (int)(page % (uint32_t)P);
+                const int py = (int)(page / (uint32_t)P);
+                const float x0 = -halfExtent + (float)px * pw;
+                const float y0 = -halfExtent + (float)py * pw;
+                const float x1 = x0 + pw;
+                const float y1 = y0 + pw;
+                std::vector<uint32_t>& bucket = lv.buckets[page];
+                for (size_t i = 0; i < casterCount; ++i) {
+                    const glm::vec2 lc = casterXY[i];
+                    if (lc.x + kHalfDiagonal < x0 || lc.x - kHalfDiagonal >= x1) continue;
+                    if (lc.y + kHalfDiagonal < y0 || lc.y - kHalfDiagonal >= y1) continue;
+                    bucket.push_back((uint32_t)i);
+                }
+            }
+        } else {
+            // 大量缺页（初始加载/传送）：一次分桶，但只写入 needed 页
+            std::vector<uint8_t> isNeeded((size_t)P * P, 0);
+            for (uint32_t page : needed) isNeeded[page] = 1;
+            for (size_t i = 0; i < casterCount; ++i) {
+                const glm::vec2 lc = casterXY[i];
+                const float fx0 = lc.x - kHalfDiagonal + halfExtent;
+                const float fx1 = lc.x + kHalfDiagonal + halfExtent;
+                const float fy0 = lc.y - kHalfDiagonal + halfExtent;
+                const float fy1 = lc.y + kHalfDiagonal + halfExtent;
+                if (fx1 < 0.0f || fy1 < 0.0f || fx0 > lv.extent || fy0 > lv.extent) continue;
+                const int px0 = glm::clamp((int)std::floor(fx0 / pw), 0, P - 1);
+                const int px1 = glm::clamp((int)std::floor(fx1 / pw), 0, P - 1);
+                const int py0 = glm::clamp((int)std::floor(fy0 / pw), 0, P - 1);
+                const int py1 = glm::clamp((int)std::floor(fy1 / pw), 0, P - 1);
+                for (int py = py0; py <= py1; ++py)
+                    for (int px = px0; px <= px1; ++px) {
+                        const uint32_t page = (uint32_t)(py * P + px);
+                        if (isNeeded[page]) lv.buckets[page].push_back((uint32_t)i);
+                    }
+            }
+        }
+        for (uint32_t page : needed)
+            if (page < lv.bucketValid.size()) lv.bucketValid[page] = 1;
     }
 }
 
@@ -1460,6 +1575,14 @@ void VkVirtualShadowMap::prepareFrame(uint32_t frameSlot, VkChunkRenderer& chunk
     const glm::vec4 sunDirIntensity(L, sunIntensity);
 
     if (sunIntensity <= 0.001f) {
+        // 夜晚：丢弃未消费标记并排空几何变更（避免在途 mark / 变更累积到日出后误用）
+        discardPendingMarks();
+        {
+            std::vector<VkShadowGeometryChange> changes;
+            bool fullInvalidate = false;
+            chunkRenderer.consumeShadowGeometryChanges(changes, fullInvalidate);
+        }
+        m_staticFrameValid = false;
         m_stats = Stats{};
         for (int i = 0; i < m_levelCount; ++i) m_levels[i].stats = Stats{};
         finalizeSlot(frameSlot, view, geoProj, viewPosBlend, sunDirIntensity, visFrame,
@@ -1494,9 +1617,18 @@ void VkVirtualShadowMap::prepareFrame(uint32_t frameSlot, VkChunkRenderer& chunk
     }
 
     const int maxStaticSkip = m_dynamicCasterBounds.empty() ? 1000000000 : 60;
+    // 注意必须比较相机朝向（view 矩阵）：原地转头时 camPos/lightDir 不变，
+    // 旧条件误判静态 → 丢弃标记、跳过视锥选页 → 新视野页未分配、整片无阴影。
+    bool viewSame = true;
+    for (int r = 0; r < 4 && viewSame; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            if (view[r][c] != m_lastView[r][c]) { viewSame = false; break; }
+        }
+    }
     const bool inputStatic = m_staticFrameValid && rc.vsmPageCache
         && changesEmpty && dynSame && !m_tableNeedsUpload
         && m_staticSkipFrames < maxStaticSkip
+        && viewSame
         && glm::distance(camPos, m_lastCamPos) < 1e-6f
         && glm::dot(L, m_lastLightDir) > 0.999999f;
     if (inputStatic) {
@@ -1580,13 +1712,26 @@ void VkVirtualShadowMap::prepareFrame(uint32_t frameSlot, VkChunkRenderer& chunk
             }
         }
     }
-    if (anyNeedsWork) {
+    // 只对「尚未映射/失效 且 静态桶未缓存」的请求页才需要重建桶；动态 caster 标脏的页
+    // 仅令 valid=0 而桶仍有效，无需每帧重收集/重分桶全部 caster。
+    bool bucketNeedsWork[kMaxLevels] = {};
+    bool anyBucketWork = false;
+    for (int Lv = 0; Lv < m_levelCount; ++Lv) {
+        if (!levelNeedsWork[Lv]) continue;
+        LevelState& lv = m_levels[Lv];
+        for (uint32_t page : lv.requested) {
+            if (lv.vToPhys[page] >= 0 && lv.valid[page]) continue;
+            if (page < lv.bucketValid.size() && lv.bucketValid[page]) continue;
+            bucketNeedsWork[Lv] = true;
+            anyBucketWork = true;
+            break;
+        }
+    }
+    if (anyBucketWork) {
         PROFILE_SCOPE("vsm.collectCasters");
         chunkRenderer.collectShadowCasterSections(m_casters);
-    } else {
-        m_casters.clear();
     }
-    buildPageBuckets(levelNeedsWork);
+    buildPageBuckets(bucketNeedsWork);
     updatePageCache();
     buildDirtyPageCommands();
 
@@ -1644,6 +1789,7 @@ void VkVirtualShadowMap::prepareFrame(uint32_t frameSlot, VkChunkRenderer& chunk
 
     m_lastCamPos = camPos;
     m_lastLightDir = L;
+    m_lastView = view;
     m_prevDynBounds = m_dynamicCasterBounds;
     m_staticFrameValid = true;
     m_staticSkipFrames = 0;

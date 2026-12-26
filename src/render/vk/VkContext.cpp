@@ -3,7 +3,10 @@
 #include "util/VkValidationCollector.h"
 #include "../../RuntimeConfig.h"
 #include <VkBootstrap.h>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <vector>
 
 namespace render::vk {
 namespace {
@@ -18,10 +21,71 @@ struct ContextState {
     VkQueue graphicsQueue = VK_NULL_HANDLE;
     uint32_t graphicsQueueFamily = 0;
     VmaAllocator allocator = VK_NULL_HANDLE;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     VkContextInfo info{};
 };
 
 ContextState g_ctx;
+
+const char* kPipelineCachePath = "cache/vk_pipeline_cache.bin";
+
+VkPipelineCache createPipelineCache() {
+    VkPipelineCacheCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+
+    std::vector<uint8_t> initialData;
+    if (!RuntimeConfig::get().forceRecompileShaders) {
+        std::ifstream f(kPipelineCachePath, std::ios::binary | std::ios::ate);
+        if (f) {
+            const std::streamoff size = f.tellg();
+            if (size > 0 && size <= 64 * 1024 * 1024) {
+                initialData.resize(static_cast<size_t>(size));
+                f.seekg(0);
+                if (!f.read(reinterpret_cast<char*>(initialData.data()), size)) {
+                    initialData.clear();
+                }
+            }
+        }
+        if (!initialData.empty()) {
+            ci.initialDataSize = initialData.size();
+            ci.pInitialData = initialData.data();
+        }
+    }
+
+    VkPipelineCache cache = VK_NULL_HANDLE;
+    VkResult res = vkCreatePipelineCache(g_ctx.device, &ci, nullptr, &cache);
+    if (res != VK_SUCCESS && !initialData.empty()) {
+        // 缓存文件与当前驱动/着色器不兼容时退回空缓存
+        ci.initialDataSize = 0;
+        ci.pInitialData = nullptr;
+        res = vkCreatePipelineCache(g_ctx.device, &ci, nullptr, &cache);
+    }
+    if (res != VK_SUCCESS) return VK_NULL_HANDLE;
+    return cache;
+}
+
+void savePipelineCache() {
+    if (g_ctx.pipelineCache == VK_NULL_HANDLE || g_ctx.device == VK_NULL_HANDLE) return;
+    size_t size = 0;
+    if (vkGetPipelineCacheData(g_ctx.device, g_ctx.pipelineCache, &size, nullptr) != VK_SUCCESS ||
+        size == 0) {
+        return;
+    }
+    std::vector<uint8_t> data(size);
+    if (vkGetPipelineCacheData(g_ctx.device, g_ctx.pipelineCache, &size, data.data()) != VK_SUCCESS ||
+        size == 0) {
+        return;
+    }
+    std::error_code ec;
+    const std::filesystem::path path(kPipelineCachePath);
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    std::ofstream out(kPipelineCachePath, std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    out.write(reinterpret_cast<const char*>(data.data()),
+              static_cast<std::streamsize>(size));
+}
 
 void setError(std::string* err, const std::string& msg) {
     if (err) *err = msg;
@@ -88,6 +152,10 @@ void destroyState() {
     }
     if (g_ctx.device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(g_ctx.device);
+        if (g_ctx.pipelineCache != VK_NULL_HANDLE) {
+            vkDestroyPipelineCache(g_ctx.device, g_ctx.pipelineCache, nullptr);
+            g_ctx.pipelineCache = VK_NULL_HANDLE;
+        }
         if (g_ctx.allocator != VK_NULL_HANDLE) {
             vmaDestroyAllocator(g_ctx.allocator);
             g_ctx.allocator = VK_NULL_HANDLE;
@@ -271,6 +339,8 @@ bool initContext(std::string* err) {
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(g_ctx.physicalDevice, &props);
+    g_ctx.pipelineCache = createPipelineCache();
+
     g_ctx.info.deviceName = props.deviceName;
     g_ctx.info.apiVersion = props.apiVersion;
     g_ctx.info.validationEnabled = validationActive;
@@ -289,6 +359,7 @@ bool initContext(std::string* err) {
 void shutdownContext() {
     if (!g_ctx.initialized) return;
     g_ctx.initialized = false;
+    savePipelineCache();
     destroyState();
     ValidationCollector::instance().printSummary();
 }
@@ -301,5 +372,6 @@ VkQueue graphicsQueue() { return g_ctx.graphicsQueue; }
 uint32_t graphicsQueueFamily() { return g_ctx.graphicsQueueFamily; }
 VmaAllocator allocator() { return g_ctx.allocator; }
 const VkContextInfo& contextInfo() { return g_ctx.info; }
+VkPipelineCache pipelineCacheHandle() { return g_ctx.pipelineCache; }
 
 } // namespace render::vk

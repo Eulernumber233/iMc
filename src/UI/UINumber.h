@@ -30,4 +30,5 @@ private:
     void rebuild();
 
     friend class UIRenderer;
+    friend class render::vk::VkUIRenderer;
 };

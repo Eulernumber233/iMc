@@ -1111,7 +1111,9 @@ void VkForwardRenderer::writeWorldUniforms(uint32_t slot, const FrameContext& ct
     u.cascadeWorldExtent = glm::vec4(ctx.cascadeWorldExtent[0], ctx.cascadeWorldExtent[1],
                                      ctx.cascadeWorldExtent[2], ctx.cascadeWorldExtent[3]);
     const int cc = glm::clamp(ctx.cascadeCount, 1, 4);
-    u.shadowParams = glm::vec4((float)ctx.blueNoiseSize, (float)ctx.frameIndex,
+    // 关闭时域时冻结蓝噪声帧号，保证模型阴影确定性
+    u.shadowParams = glm::vec4((float)ctx.blueNoiseSize,
+                               ctx.temporal ? (float)ctx.frameIndex : 0.0f,
                                ctx.csmShadowSize, ctx.cascadeWorldExtent[cc - 1]);
     u.pcssParams = glm::vec4(ctx.shadowLightSize, (float)ctx.blockerSamples,
                              (float)ctx.filterSamples, (float)cc);
@@ -1659,6 +1661,23 @@ void VkForwardRenderer::recordShadowDepth(VkCommandBuffer cmd, const glm::mat4& 
             vkCmdDrawIndexed(cmd, g.indexCount, 1, 0, 0, 0);
         }
     }
+}
+
+uint64_t VkForwardRenderer::getShadowCasterSignature() const {
+    uint64_t h = 1469598103934665603ull;
+    if (!m_prepared.valid) return h;
+    auto mix = [&h](const void* data, size_t bytes) {
+        const uint8_t* p = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < bytes; ++i) {
+            h ^= p[i];
+            h *= 1099511628211ull;
+        }
+    };
+    for (const CasterData& c : m_prepared.casters) {
+        mix(&c.footPos, sizeof(c.footPos));
+        mix(&c.pose, sizeof(c.pose));
+    }
+    return h;
 }
 
 void VkForwardRenderer::getShadowCasterBounds(std::vector<glm::vec3>& mins,

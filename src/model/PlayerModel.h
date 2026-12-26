@@ -6,8 +6,8 @@
 #include <string>
 
 // ── 玩家模型（CPU 侧：几何数据 + 骨骼变换 + 挥手状态）──────────────
-// GPU 资源（VAO/VBO、皮肤纹理）与具体绘制由 src/render/model/PlayerModelRenderer
-// 持有和完成。本类不依赖任何 GL 类型。
+// GPU 资源（缓冲区、皮肤纹理）与具体绘制由 src/render/vk/objects/VkForwardRenderer
+// 持有和完成。本类不依赖任何 GPU API 类型。
 class PlayerModel {
 public:
     enum Part {

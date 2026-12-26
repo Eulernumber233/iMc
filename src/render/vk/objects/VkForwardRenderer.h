@@ -116,6 +116,8 @@ public:
     void recordShadowDepth(VkCommandBuffer cmd, const glm::mat4& lightVP);
 
     // 本帧动态 caster 的世界 AABB（供 VSM 动态页标记）
+    // 本帧动态 caster（玩家/远程玩家模型）姿态的哈希签名（用于 CSM 静态帧复用）
+    uint64_t getShadowCasterSignature() const;
     void getShadowCasterBounds(std::vector<glm::vec3>& mins,
                                std::vector<glm::vec3>& maxs) const;
 

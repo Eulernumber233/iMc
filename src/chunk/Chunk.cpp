@@ -57,7 +57,9 @@ void Chunk::adoptSections(std::array<Section, SECTION_COUNT>&& sections) {
     }
     m_isLoaded = true;
     m_meshReady = true;
-    m_saveDirty = true;  // 新数据进入，标记需要存档
+    // 新加载/生成的区块不标脏：未修改内容可由种子重建或已存在于磁盘；
+    // 真正修改时由 setBlockAndUpdate 标脏（避免卸载/自动存档时无谓同步写盘）。
+    m_saveDirty = false;
     refreshNonEmptyMask();
     markAllDirty();
 }
@@ -232,7 +234,8 @@ bool Chunk::aabbInFrustum(const glm::vec3& min, const glm::vec3& max,
     return true;
 }
 
-bool Chunk::isChunkPotentiallyVisible(const Camera* camera) {
+bool Chunk::isChunkPotentiallyVisible(
+    const Camera* camera, const std::array<glm::vec4, 6>* precomputedPlanes) {
     if (!camera) return true;
     if (!m_chunkManager) return true;
 
@@ -246,10 +249,17 @@ bool Chunk::isChunkPotentiallyVisible(const Camera* camera) {
 
     const bool frustumEnabled = camera->FrustumCullingEnabled;
     if (frustumEnabled) {
-        auto planes = camera->GetFrustumPlanes();
-        if (!aabbInFrustum(m_minPos, m_maxPos, planes)) {
-            m_cachedVisibility = false;
-            return false;
+        if (precomputedPlanes) {
+            if (!aabbInFrustum(m_minPos, m_maxPos, *precomputedPlanes)) {
+                m_cachedVisibility = false;
+                return false;
+            }
+        } else {
+            auto planes = camera->GetFrustumPlanes();
+            if (!aabbInFrustum(m_minPos, m_maxPos, planes)) {
+                m_cachedVisibility = false;
+                return false;
+            }
         }
     }
     glm::vec3 d = getCenter() - camera->Position;

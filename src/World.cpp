@@ -14,8 +14,6 @@
 #endif
 #include "render/ShadowConfig.h"
 #include "debug/TestHarness.h"
-#include "render/gl/GLContext.h"
-#include "render/RenderBackend.h"
 #include <GLFW/glfw3.h>
 #include "debug/Profiler.h"
 #include "net/NetManager.h"
@@ -59,6 +57,10 @@ World::World(GLFWwindow* window_, const std::string& worldName,
     // 创建摄像机 (临时高空位置，新世界出生点会在区块(0,0)生成后重新计算)
     auto camera = std::make_shared<Camera>();
     camera->Position = glm::vec3(0.0f, 500.0f, 0.0f);
+    // 相机宽高比与实际帧缓冲/渲染分辨率一致（SCR_WIDTH/HEIGHT 已由窗口创建更新）
+    if (SCR_HEIGHT > 0) {
+        camera->AspectRatio = static_cast<float>(SCR_WIDTH) / static_cast<float>(SCR_HEIGHT);
+    }
 
     // 创建玩家对象
     m_player = std::make_shared<Player>(camera, m_window);
@@ -167,10 +169,9 @@ int World::run() {
     }
 
 #if IMC_TEST_HARNESS
-    // 初始化调试面板（ImGui）。此时 GL 上下文 current、GLFW 回调已在构造函数注册，
-    // ImGui 会安装链式回调接住并转发它们。
-    // Vulkan 后端：ImGui Vulkan 后端在 Step 9 接入，当前跳过 GL ImGui 初始化。
-    if (getActiveRenderBackend() != RenderBackend::Vulkan) {
+    // 初始化调试面板（ImGui）。此时 GL 上下文 current / Vulkan 渲染系统已就绪、
+    // GLFW 回调已在构造函数注册，ImGui 会安装链式回调接住并转发它们。
+    {
         m_debugUI = std::make_unique<DebugUI>();
         m_debugUI->init(m_window);
 
@@ -572,6 +573,18 @@ int World::run() {
         glm::mat4 projection = glm::perspective(glm::radians(45.0f),
             (float)SCR_WIDTH / (float)SCR_HEIGHT, 0.1f, 1000.0f);
 
+#if IMC_TEST_HARNESS
+        // ImGui 帧必须在场景命令录制之前构建（VkRenderSystem 在 recordFrame 中
+        // 把 ImGui 绘制数据录进同一命令缓冲，UI 之后叠加到交换链图像上）。
+        if (m_debugUI) {
+            ItemStack* held = m_player ? m_player->getSelectedStack() : nullptr;
+            const ItemDefinition* heldDef = (held && !held->empty()) ? held->def : nullptr;
+            int fbw = 0, fbh = 0;
+            glfwGetFramebufferSize(m_window, &fbw, &fbh);
+            m_debugUI->draw(heldDef, fbw, fbh);
+        }
+#endif
+
         // 渲染帧
         renderSystem.render(*m_chunkManager, view, projection, camera, deltaTime, m_player.get(),
                             m_netManager.get(), m_droppedItems.get());
@@ -582,11 +595,13 @@ int World::run() {
         if (!screenshotRequested && !testHarnessOptions().vkScreenshotPath.empty() &&
             loopFrameCount >= 3) {
             const std::string shotPath = testHarnessOptions().vkScreenshotPath;
+            const std::string shotPass = testHarnessOptions().vkScreenshotPass.empty()
+                ? std::string("final") : testHarnessOptions().vkScreenshotPass;
             std::string shotErr;
-            if (renderSystem.capturePassToPPM("final", shotPath, &shotErr)) {
-                std::cout << "[World] 截图已保存: " << shotPath << std::endl;
+            if (renderSystem.capturePassToPPM(shotPass, shotPath, &shotErr)) {
+                std::cout << "[World] 截图已保存(" << shotPass << "): " << shotPath << std::endl;
             } else {
-                std::cerr << "[World] 截图失败: " << shotErr << std::endl;
+                std::cerr << "[World] 截图失败(" << shotPass << "): " << shotErr << std::endl;
             }
             screenshotRequested = true;
             glfwSetWindowShouldClose(m_window, GLFW_TRUE);
@@ -601,17 +616,6 @@ int World::run() {
 #if IMC_TEST_HARNESS
         // 命令在本帧渲染完成之后执行：截图读到的就是当前帧 FBO 内容。
         if (m_testHarness) m_testHarness->endFrame();
-#endif
-
-#if IMC_TEST_HARNESS
-        // 调试面板（F1）：场景渲染之后、上屏之前叠加绘制。隐藏时内部直接返回（近零开销）。
-        if (m_debugUI) {
-            ItemStack* held = m_player ? m_player->getSelectedStack() : nullptr;
-            const ItemDefinition* heldDef = (held && !held->empty()) ? held->def : nullptr;
-            int fbw = 0, fbh = 0;
-            glfwGetFramebufferSize(m_window, &fbw, &fbh);
-            m_debugUI->draw(heldDef, fbw, fbh);
-        }
 #endif
 
         {
@@ -1183,10 +1187,15 @@ void World::processMouseScroll(double xoffset, double yoffset) {
 // 静态回调函数实现
 void World::framebufferSizeCallback(GLFWwindow* window, int width, int height) {
     World* world = static_cast<World*>(glfwGetWindowUserPointer(window));
+    if (width > 0 && height > 0) {
+        SCR_WIDTH = static_cast<unsigned int>(width);
+        SCR_HEIGHT = static_cast<unsigned int>(height);
+        if (world && world->getCamera()) {
+            world->getCamera()->AspectRatio = static_cast<float>(width) / static_cast<float>(height);
+        }
+    }
     if (world && world->getRenderSystem()) {
         world->getRenderSystem()->onFramebufferResize(width, height);
-    } else if (getActiveRenderBackend() == RenderBackend::OpenGL) {
-        render::gl::setViewport(0, 0, width, height);
     }
 }
 

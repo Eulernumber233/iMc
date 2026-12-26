@@ -19,11 +19,10 @@ class UIManager;
 struct ShadowDebugContext;
 class TestLightScene;
 
-// 渲染系统门面（后端中立）：
-// 上层（World / Player / TestHarness）只通过本类与渲染层交互；内部按
-// getActiveRenderBackend() 分派到 GlRenderSystem（OpenGL）或
-// render::vk::VkRenderSystem（Vulkan）。具体 GPU 资源与 API 调用全部留在
-// src/render/gl/ 与 src/render/vk/ 内部。
+// 渲染系统门面（仅 Vulkan 后端）：
+// 上层（World / Player / TestHarness）只通过本类与渲染层交互；内部委托给
+// render::vk::VkRenderSystem。具体 GPU 资源与 API 调用全部留在
+// src/render/vk/ 内部。
 class RenderSystem {
 public:
     // window：Vulkan 后端需要它创建 Surface/Swapchain；GL 后端不使用（仅 present 时使用）。
@@ -83,7 +82,7 @@ public:
     void setTimeExternallyDriven(bool v);
     bool isTimeExternallyDriven() const;
 
-    // 取出并清空渲染层收集到的不致命异常（Vulkan：Validation Error；GL：空）。
+    // 取出并清空渲染层收集到的不致命异常（Vulkan Validation Error）。
     std::vector<std::string> drainRenderValidationErrors();
 
 #if IMC_SHADOW_VSM && IMC_TEST_HARNESS

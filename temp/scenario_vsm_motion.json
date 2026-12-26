@@ -1,0 +1,22 @@
+{
+  "name": "vsm_motion_check",
+  "description": "VSM 动态压力：太阳缓慢移动 + 相机环绕，验证 GPU 页标记/页缓存/增量失效。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "config.set", "key": "shadow_mode", "value": 1},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 1.0},
+    {"cmd": "time.set", "hours": 9.0, "freeze": false},
+    {"cmd": "config.set", "key": "time_scale", "value": 0.2},
+    {"orbit": {"name": "vsm_orbit", "radius": 20.0, "height": 9.0,
+               "start_yaw": 0.0, "end_yaw": 330.0, "step_yaw": 30.0,
+               "settle_frames": 25, "passes": ["final", "shadowvis"],
+               "center_offset": [0.0, 1.0, 0.0]}},
+    {"stats": {"name": "after_orbit"}},
+    {"vsm.dump": "vsm_motion.json"},
+    {"assert": {"not_black": true, "no_gl_errors": true, "vsm_overflow_max": 32}}
+  ]
+}

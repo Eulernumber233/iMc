@@ -19,7 +19,6 @@ struct GLFWwindow;
 class ChunkManager;
 class RenderSystem;
 class DroppedItemManager;
-class PlayerModelRenderer;
 struct PlayerSaveData;
 
 // 玩家类 - 集成摄像机、物品栏、输入管理和物理系统
@@ -47,10 +46,9 @@ public:
     // 摄像机访问
     std::shared_ptr<Camera> getCamera() const { return m_camera; }
 
-    // 模型访问（由 RenderSystem 调用进行绘制）
+    // 模型访问（由 Vulkan 正向渲染器读取 CPU 几何/姿态进行绘制）
     // 返回 nullptr 表示尚未初始化或加载失败
     PlayerModel* getModel() { return m_model.get(); }
-    PlayerModelRenderer* getModelRenderer() { return m_modelRenderer.get(); }
     const std::string& getSkinPath() const { return m_skinPath; }
     const PlayerPose& getPose() const { return m_animator.getPose(); }
     PlayerAnimator& getAnimator() { return m_animator; }
@@ -223,8 +221,7 @@ private:
 
     // 模型与动画器
     std::unique_ptr<PlayerModel> m_model;
-    std::unique_ptr<PlayerModelRenderer> m_modelRenderer;
-    std::string m_skinPath;   // 本地玩家皮肤文件路径（Vulkan/GL 渲染层共用）
+    std::string m_skinPath;   // 本地玩家皮肤文件路径（Vulkan 渲染层使用）
     PlayerAnimator m_animator;
     bool m_thirdPerson = false;
     float m_thirdPersonDistance = 4.0f; // 第三人称相机距离玩家的距离（方块）

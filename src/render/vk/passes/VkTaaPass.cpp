@@ -2,9 +2,12 @@
 #include "../VkContext.h"
 #include "../util/VkUtils.h"
 #include "../util/VkDebugLabels.h"
+#include "../util/VkMotionEnergy.h"
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 
@@ -45,6 +48,7 @@ bool VkTaaPass::initialize(VkUploadManager* uploadManager, VkExtent2D extent,
     m_temporalActive = true;
     m_temporalPrev = true;
     m_prevViewProj = glm::mat4(1.0f);
+    m_motionEnergy = 0.0f;
 
     do {
         if (!createShadersAndLayouts(err)) break;
@@ -163,6 +167,7 @@ void VkTaaPass::shutdown() {
     m_temporalActive = true;
     m_temporalPrev = true;
     m_prevViewProj = glm::mat4(1.0f);
+    m_motionEnergy = 0.0f;
     m_initialized = false;
 }
 
@@ -179,6 +184,7 @@ bool VkTaaPass::resize(VkExtent2D extent, VkFormat swapchainFormat, std::string*
     m_historyValid = false;
     m_currIdx = 0;
     m_prevViewProj = glm::mat4(1.0f);
+    m_motionEnergy = 0.0f;
     for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
         m_slots[slot].currIdx = 0;
     }
@@ -410,13 +416,27 @@ void VkTaaPass::beginFrame(uint32_t frameSlot, const glm::mat4& unjitteredViewPr
     s.currIdx = m_currIdx;
     s.temporal = temporal;
 
+    // 估算全局相机屏幕运动（像素），见 util/VkMotionEnergy.h
+    float instantMotion = 0.0f;
+    if (temporal && m_historyValid) {
+        instantMotion = estimateGlobalMotionPixels(
+            m_prevViewProj, unjitteredViewProj,
+            static_cast<float>(m_extent.width), static_cast<float>(m_extent.height));
+    }
+    if (!temporal) {
+        m_motionEnergy = 0.0f;
+    } else {
+        m_motionEnergy = std::max(instantMotion, m_motionEnergy * 0.50f);
+        if (m_motionEnergy < 0.02f) m_motionEnergy = 0.0f;
+    }
+
     TaaUniforms u{};
     u.invViewProj = glm::inverse(unjitteredViewProj);
     u.prevViewProj = m_prevViewProj;
     u.screenSize = glm::vec4(static_cast<float>(m_extent.width),
                              static_cast<float>(m_extent.height),
                              (temporal && m_historyValid) ? static_cast<float>(frameIndex) : 0.0f,
-                             0.0f);
+                             m_motionEnergy);
     writeUbo(s.taaUbo, &u, sizeof(u));
 
     writeTaaInputs(frameSlot);

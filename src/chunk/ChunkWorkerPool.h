@@ -15,6 +15,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <functional>
 #include <glm/glm.hpp>
 
 class TerrainGenerator;
@@ -97,6 +98,18 @@ public:
     // 当前队列待处理任务数（Task 1/2/网络导入，不含 Task 3）
     int pendingCount() const { return m_pending.load(std::memory_order_relaxed); }
 
+    // 轻量任务耗时统计（供 harness/Profiler 诊断加载速度；原子累加，开销可忽略）
+    struct Stats {
+        uint64_t buildNs = 0, meshNs = 0, lightNs = 0;
+        uint64_t buildCount = 0, meshCount = 0, lightCount = 0;
+        uint32_t buildQueue = 0, meshQueue = 0, lightQueue = 0;
+    };
+    Stats stats() const;
+
+    // 清理队列中不再相关（玩家已远离）的任务，返回移除数量（Task 1/2/3 合计）。
+    // 只清理尚未开始的排队任务；正在执行的任务结果由 ChunkManager 集成时丢弃。
+    size_t pruneStaleJobs(const std::function<bool(const glm::ivec2&)>& keepRelevant);
+
     // 设置存档管理器指针（用于 buildOne 中尝试从磁盘加载）
     void setSaveManager(const class ChunkSaveManager* sm) { m_saveManager = sm; }
 
@@ -124,6 +137,9 @@ private:
     const class ChunkSaveManager* m_saveManager = nullptr;
     std::vector<std::thread> m_workers;
     std::atomic<bool> m_stop{ false };
+    std::atomic<uint64_t> m_buildNs{ 0 }, m_meshNs{ 0 }, m_lightNs{ 0 };
+    std::atomic<uint64_t> m_buildCount{ 0 }, m_meshCount{ 0 }, m_lightCount{ 0 };
+    std::atomic<uint32_t> m_meshQueued{ 0 }, m_lightQueued{ 0 };
 
     // 常规任务队列（Task 1 / Task 2 / 网络导入）
     std::mutex m_jobMutex;

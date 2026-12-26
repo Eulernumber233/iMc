@@ -1,0 +1,33 @@
+{
+  "name": "far_flight",
+  "description": "远离原点长距离移动性能门禁：从 (-100,-100) 起飞沿 +X 飞 500 单位（终点距原点 25 区块），按真实时间 25s 推进（20 m/s 模拟持续移动），记录全路程帧时间，到达后观察 4s 恢复。覆盖：区块流式加载/卸载积压、延迟任务清理、远处稳态帧率、移动掉帧与卡顿。",
+  "steps": [
+    {
+      "flight": {
+        "name": "far_flight_csm",
+        "start": [
+          -100.0,
+          120.0,
+          -100.0
+        ],
+        "distance": 500.0,
+        "duration_sec": 25.0,
+        "recovery_sec": 4.0,
+        "shadow_mode": 0,
+        "min_end_distance_chunks": 20
+      }
+    },
+    {
+      "assert": {
+        "flight_fps_min": 250,
+        "flight_p99_ms_max": 15,
+        "flight_max_ms_max": 80,
+        "flight_recovery_fps_min": 400,
+        "flight_settle_sec_max": 5,
+        "flight_end_distance_chunks_min": 20,
+        "no_gl_errors": true,
+        "no_validation_errors": true
+      }
+    }
+  ]
+}

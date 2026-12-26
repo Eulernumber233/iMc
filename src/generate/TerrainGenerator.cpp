@@ -62,6 +62,10 @@ void TerrainGenerator::fillChunkBuffer(BlockState* dst, const glm::ivec2& chunkP
     int startX = chunkPos.x * W;
     int startZ = chunkPos.y * D;
 
+    // 整块先清成空气（O(VOL) memset，比逐格写空气快很多），下面只写 y <= groundHeight 的实体格。
+    // 地形生成全部写无轴向。带朝向的方块（橡树原木等）由放置流程负责。
+    std::memset(dst, 0, static_cast<size_t>(W) * H * D * sizeof(BlockState));
+
     for (int localZ = 0; localZ < D; ++localZ) {
         for (int localX = 0; localX < W; ++localX) {
             int worldX = startX + localX;
@@ -71,16 +75,17 @@ void TerrainGenerator::fillChunkBuffer(BlockState* dst, const glm::ivec2& chunkP
             int groundHeight = std::clamp(
                 static_cast<int>(heightValue * H), 0, H - 1);
 
-            for (int y = 0; y < H; ++y) {
-                BlockType block = BLOCK_AIR;
-                if (y <= groundHeight) {
-                    if (y < 45)                        block = BLOCK_STONE;
-                    else if (y == groundHeight)        block = (y >= 50) ? BLOCK_GRASS : BLOCK_DIRT;
-                    else                               block = BLOCK_DIRT;
-                }
-                // 地形生成全部写无轴向。带朝向的方块（橡树原木等）由放置流程负责。
-                dst[(y * D + localZ) * W + localX] = BlockState(block, ORIENT_NONE);
+            const BlockState stoneState(BLOCK_STONE, ORIENT_NONE);
+            const BlockState dirtState(BLOCK_DIRT, ORIENT_NONE);
+            const BlockState topState((groundHeight >= 50) ? BLOCK_GRASS : BLOCK_DIRT, ORIENT_NONE);
+            const int stoneTop = std::min(groundHeight, 44);   // y < 45 为石头
+            for (int y = 0; y <= stoneTop; ++y) {
+                dst[(y * D + localZ) * W + localX] = stoneState;
             }
+            for (int y = 45; y < groundHeight; ++y) {
+                dst[(y * D + localZ) * W + localX] = dirtState;
+            }
+            dst[(groundHeight * D + localZ) * W + localX] = topState;
         }
     }
 }

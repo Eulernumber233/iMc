@@ -1,0 +1,18 @@
+{
+  "name": "step8_particles_check",
+  "description": "Step 8 粒子检查：天气雪 + 方块碎屑。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "camera.set", "offset": [0.0, 4.0, 9.0], "look_at_player": true, "spectator": true},
+    {"cmd": "particles.weather"},
+    {"cmd": "wait", "frames": 60},
+    {"cmd": "particles.debris", "type": "stone", "count": 40, "pos": [0.5, 48.0, 2.0]},
+    {"cmd": "wait", "frames": 15},
+    {"stats": {"name": "particles"}},
+    {"screenshot": {"name": "particles", "passes": ["final"]}},
+    {"assert": {"not_black": true, "no_gl_errors": true}}
+  ]
+}

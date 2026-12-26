@@ -8,6 +8,7 @@
 #include <functional>
 
 class UIRenderer; // 渲染层（src/render/ui/UIRenderer）负责实际的 GL 绘制
+namespace render::vk { class VkUIRenderer; } // Vulkan 渲染层（src/render/vk/ui/VkUIRenderer）
 
 // ── UI 数据/布局/交互层 ──────────────────────────────────────────────
 // 这里只保存组件树、位置/尺寸/颜色/纹理引用与输入命中逻辑，不接触任何 GPU API。
@@ -48,6 +49,7 @@ protected:
     bool isHovered = false;
 
     friend class UIRenderer;
+    friend class render::vk::VkUIRenderer;
 };
 
 class UIRect : public UIComponent {
@@ -100,6 +102,7 @@ public:
 private:
     uint32_t m_textVersion = 0; // 文本变化版本号（渲染层据此重建缓存纹理）
     friend class UIRenderer;
+    friend class render::vk::VkUIRenderer;
 };
 
 class UIButton : public UIComponent {
@@ -127,6 +130,7 @@ private:
     bool m_isPressed = false;
 
     friend class UIRenderer;
+    friend class render::vk::VkUIRenderer;
 };
 
 class UIContainer : public UIComponent {
@@ -155,6 +159,7 @@ private:
     std::vector<std::shared_ptr<UIComponent>> m_children;
 
     friend class UIRenderer;
+    friend class render::vk::VkUIRenderer;
 };
 
 class UIManager {

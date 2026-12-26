@@ -2,6 +2,7 @@
 #include "../VkContext.h"
 #include "../util/VkUtils.h"
 #include "../util/VkDebugLabels.h"
+#include "../util/VkMotionEnergy.h"
 #include "../../../RuntimeConfig.h"
 
 #include <glm/glm.hpp>
@@ -607,6 +608,18 @@ void VkShadowPass::beginFrame(uint32_t frameSlot, const glm::mat4& camView,
         m_accumValid = false;
         m_temporalPrev = temporal;
     }
+    // CSM/VSM 切换或 PCSS 参数热改：可见度分布不同，旧历史不可复用
+    if (rc.shadowMode != m_histShadowMode || rc.csmCascadeCount != m_histCascadeCount ||
+        rc.shadowBlockerSamples != m_histBlockerSamples ||
+        rc.shadowFilterSamples != m_histFilterSamples ||
+        rc.shadowLightSize != m_histLightSize) {
+        m_accumValid = false;
+        m_histShadowMode = rc.shadowMode;
+        m_histCascadeCount = rc.csmCascadeCount;
+        m_histBlockerSamples = rc.shadowBlockerSamples;
+        m_histFilterSamples = rc.shadowFilterSamples;
+        m_histLightSize = rc.shadowLightSize;
+    }
     m_temporal = temporal;
 
     // ---- 级联矩阵（含夜晚冻结缓存）----
@@ -672,13 +685,25 @@ void VkShadowPass::beginFrame(uint32_t frameSlot, const glm::mat4& camView,
     su.intParams = glm::ivec4(cascadeCount, rc.shadowBlockerSamples, rc.shadowFilterSamples, 0);
     writeUbo(s.visUbo, &su, sizeof(su));
 
+    float instantMotion = 0.0f;
+    if (temporal && m_accumValid) {
+        instantMotion = estimateGlobalMotionPixels(
+            m_prevViewProj, unjitteredViewProj,
+            static_cast<float>(m_extent.width), static_cast<float>(m_extent.height));
+    }
+    if (!temporal) {
+        m_motionEnergy = 0.0f;
+    } else {
+        m_motionEnergy = std::max(instantMotion, m_motionEnergy * 0.50f);
+        if (m_motionEnergy < 0.02f) m_motionEnergy = 0.0f;
+    }
     ShadowAccumUniforms au{};
     au.invViewProj = glm::inverse(unjitteredViewProj);
     au.prevViewProj = m_prevViewProj;
     au.screenSize = glm::vec4(static_cast<float>(m_extent.width),
                               static_cast<float>(m_extent.height),
                               (temporal && m_accumValid) ? static_cast<float>(frameIndex) : 0.0f,
-                              0.0f);
+                              m_motionEnergy);
     writeUbo(s.accumUbo, &au, sizeof(au));
 
     writeVisInputs(frameSlot);

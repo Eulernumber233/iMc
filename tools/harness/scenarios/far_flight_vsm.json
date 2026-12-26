@@ -1,0 +1,33 @@
+{
+  "name": "far_flight_vsm",
+  "description": "VSM 模式下的远离原点长距离移动性能门禁（同 far_flight 路线）。",
+  "steps": [
+    {
+      "flight": {
+        "name": "far_flight_vsm",
+        "start": [
+          -100.0,
+          120.0,
+          -100.0
+        ],
+        "distance": 500.0,
+        "duration_sec": 25.0,
+        "recovery_sec": 4.0,
+        "shadow_mode": 1,
+        "min_end_distance_chunks": 20
+      }
+    },
+    {
+      "assert": {
+        "flight_fps_min": 200,
+        "flight_p99_ms_max": 25,
+        "flight_max_ms_max": 120,
+        "flight_recovery_fps_min": 350,
+        "flight_settle_sec_max": 6,
+        "flight_end_distance_chunks_min": 20,
+        "no_gl_errors": true,
+        "no_validation_errors": true
+      }
+    }
+  ]
+}

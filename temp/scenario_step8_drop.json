@@ -1,0 +1,18 @@
+{
+  "name": "step8_drop_check",
+  "description": "Step 8 掉落物渲染检查。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "camera.set", "offset": [0.0, 6.0, 12.0], "look_at_player": true, "spectator": true},
+    {"cmd": "dropped.spawn", "item": "stone", "count": 5, "pos": [0.5, 49.0, 5.0]},
+    {"cmd": "dropped.spawn", "item": "stick", "count": 3, "pos": [2.5, 49.0, 5.0]},
+    {"cmd": "dropped.spawn", "item": "dirt", "count": 20, "pos": [-1.5, 49.0, 5.0]},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 1.0},
+    {"screenshot": {"name": "drop", "passes": ["final"]}},
+    {"assert": {"not_black": true, "no_gl_errors": true}}
+  ]
+}

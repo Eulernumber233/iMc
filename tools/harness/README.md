@@ -8,7 +8,7 @@
 - 引擎内 `127.0.0.1` JSON-lines 控制通道（默认关闭，`--automation` 开启）
 - 相机/玩家控制、固定步长、冻结时间、等待区块/光照收敛
 - 截图：最终图 + G-Buffer / 阴影可见度 / 光照 / AO / 深度等通道
-- 运行数据：FPS、Profiler、区块管线计数、VSM 页统计、GL 错误
+- 运行数据：FPS、Profiler、区块管线计数、VSM 页统计、Vulkan Validation 错误（`gl_errors` 字段保留恒空）
 - VSM CPU 状态导出（页表 / 每层矩阵 / valid / lastFrame / 统计）
 - 场景 DSL、时序方差热力图、A/B 差分、report.md / verdict.json
 - **新需求开跑前先看 [`GATE_DESIGN.md`](GATE_DESIGN.md)**：门禁设计、已知坏/已知好校准、
@@ -84,7 +84,7 @@ python tools/harness/mcp_smoke.py --capture tools/harness/runs/<id>/captures/imc
 > renderdoc.lib**；本机只有安装版 **1.47**（没有源码/import lib），编译成本高且
 > 版本不匹配。`agentic-renderdoc` 是纯 Python，Windows 下通过
 > `qrenderdoc.exe --script embedded_headless.py` 无头回放，已在本机 1.47 上验证
-> 可打开 OpenGL 抓帧、读取 5459 个事件 / 1215 个 draw / 35 张纹理，并导出最终 RT。
+> 可打开 Vulkan 抓帧、读取动作/资源/最终 RT，并导出颜色/深度附件 PNG。
 
 运行产物在 `tools/harness/runs/<时间戳>_<场景>/`：
 
@@ -207,14 +207,14 @@ python tools/harness/imc_harness.py baseline diff --run tools/harness/runs/shado
 | `wait_until` | `loaded_chunks`、`mesh_in_flight`、`light_in_flight`、`pending_light_changes`、`timeout_ms` | 等管线收敛（超时返回 `satisfied:false`） |
 | `time.set` | `hours`、`freeze` | 设置世界时间并冻结 |
 | `config.set` | `key`、`value` 或 `json` 对象 | 运行时改配置；VSM 参数自动请求重建 |
-| `screenshot` | `path`、`pass`（字符串/数组） | 读 FBO 写 PPM；pass：`final`/`lighting`/`position`/`normal`/`albedo`/`properties`/`depth`/`shadowvis`/`ao` |
-| `stats` | `reset_profiler` | FPS/Profiler/区块/VSM/GL 错误 |
+| `screenshot` | `path`、`pass`（字符串/数组） | 读 FBO 写 PPM；pass：`final`/`lighting`/`position`/`normal`/`albedo`/`properties`/`depth`/`shadowvis`/`ao`。Vulkan 下 `lighting` 取正向叠加前的光照快照（不含 UI/手部/模型/描边），`depth` 取第一人称清深度前的场景深度快照；语义与 GL `readTextureToPPM` 对齐（RGBA16F 浮点做 gamma，RGBA8 原样输出） |
+| `stats` | `reset_profiler` | FPS/Profiler/区块/VSM/GL 错误（`gl_errors`）/ Vulkan Validation 错误（`validation_errors`） |
 | `vsm.dump` | `path` | VSM CPU 状态 JSON |
 | `entity.add/remove/clear/list` | 同 M0 面板 | 测试点光/发光球 |
 | `block.set` | `pos`、`type`、`orient` | 放置方块（`type` 支持名字或数字） |
 | `block.fill` | `min`、`max`、`type` | 批量填充（做阴影遮挡墙） |
 | `profiler.reset` | — | 清零 profiler 累计 |
-| `gl.error` | — | 取 GL 错误 |
+| `gl.error` | — | 兼容旧脚本，恒返回空数组（仅 Vulkan 后端） |
 | `quit` | — | 关闭世界并退出进程 |
 
 ---
@@ -237,6 +237,8 @@ python tools/harness/imc_harness.py baseline diff --run tools/harness/runs/shado
 - `{"assert": {...}}`：`fps_min` / `not_black` / `vsm_overflow_max` /
   `max_temporal_std` / `max_temporal_p99` / `no_gl_errors` / `min_chunks_loaded` /
   `max_diff_mean` / `max_diff_changed_ratio` / `shadowvis_delta_max`
+  （harness 层还会自动追加 `no_validation_errors` 断言：Vulkan `validation_errors`
+  非空会直接让 verdict 失败；`no_gl_errors` 同时检查 `gl_errors` 与 `validation_errors`）
 
 `{{run}}` 会替换为本次 run 目录。
 
@@ -276,8 +278,13 @@ python tools/harness/imc_harness.py baseline diff --run tools/harness/runs/shado
 `--automation` 端口被占（换 `--port`）。
 
 **截图全黑？**
-`_build` 期或着色器加载失败会全黑。看 `engine.log`、`report.md` 的 GL 错误，
-以及 `stats.gl_errors`。
+`_build` 期或着色器加载失败会全黑。看 `engine.log`、`report.md` 的错误信息，
+以及 `stats.validation_errors`（`stats.gl_errors` 保留恒空）。
+
+**`--vk-screenshot` 快速调试**：`iMc.exe --test-mode
+--vk-screenshot out.ppm` 渲染几帧后读回 `final` 并退出；加
+`--vk-screenshot-pass lighting`（或 `depth` / `shadowvis` 等任意支持 pass）
+可改为读回指定 pass。
 
 ## 7. 无人值守循环（P3）
 
@@ -416,3 +423,45 @@ python tools/harness/agent_loop.py --task-file tools/harness/tasks/vsm_near_shad
 
 ---
 
+---
+
+## 运动 / 时序 / 流式加载探针（Vulkan 迁移排查新增）
+
+TestHarness 新增了以下命令（`src/debug/TestHarness.cpp`）：
+
+- `trace.start` / `trace.stop`：在引擎侧记录逐帧真实帧时间（ms），`trace.stop` 返回
+  `avg / p50 / p90 / p95 / p99 / max / fps_avg / over_20ms / over_33ms / over_50ms`，
+  `include_samples=true` 时附带逐帧样本。不依赖客户端时钟，适合测卡顿/尖峰。
+- `camera.animate` 支持 `"async": true`：非阻塞线性插值飞行，可在运动期间继续发
+  trace / capture 命令；`stats` 返回 `anim_running` / `anim_frame` / `anim_total`。
+- `capture.burst`：连续 N 帧在主线程渲染后读回最终画面（`prefix` + `_NNNN.ppm`，
+  `every` 控制间隔，`pass` 可选 final/lighting 等）。相机动画按**帧**推进，即使读回
+  拖慢实时节拍，抓到的仍是连续帧位姿。
+
+现成脚本：
+
+```powershell
+# 静态抖动 / 运动模糊/鬼影 / 停止后残影（空中斜向下飞行 80 单位）
+python tools/harness/motion_probe.py --config Debug --out tools/harness/runs/motion
+
+# 长距离飞行 + 区块流式加载/卸载帧时间分布（500 单位，600 帧）
+python tools/harness/flight_probe.py --config Debug --out tools/harness/runs/flight
+```
+
+注意：`run` 场景默认 `--no-temporal`（关闭时域做确定性截图）；测 TAA/AO/阴影时域
+行为需加 `--allow-temporal` 或直接用上述探针（默认开启时域）。
+
+### 远离原点长距离性能门禁（新增）
+
+- 场景：`far_flight`（CSM）/ `far_flight_vsm`（VSM）。从 (-100,-100) 起飞沿 +X 真实时间 25s
+  飞 500 单位（20 m/s，终点距原点 25 区块，满足 >20 区块要求），记录全路程帧时间与
+  chunks 时间线，到达后观察 4s 恢复；断言 `flight_fps_min`、`flight_p99_ms_max`、
+  `flight_recovery_fps_min`、`flight_settle_sec_max`、`flight_end_distance_chunks_min`。
+
+```powershell
+python tools/harness/imc_harness.py run --scenario far_flight --config Debug
+python tools/harness/imc_harness.py run --scenario far_flight_vsm --config Debug
+```
+
+- 也可用 `flight_probe.py` 自定义路线/速度（`--start x,y,z --distance --duration-sec --shadow-mode`），
+  或 `motion_probe.py` 做静态/运动/停机画质与帧时间对比。

@@ -1984,12 +1984,10 @@ Result<Swapchain> SwapchainBuilder::build() const {
     swapchain.color_space = surface_format.colorSpace;
     swapchain.image_usage_flags = info.image_usage_flags;
     swapchain.extent = extent;
-    detail::vulkan_functions().get_device_proc_addr(
-        info.device, swapchain.internal_table.fp_vkGetSwapchainImagesKHR, "vkGetSwapchainImagesKHR");
+    detail::vulkan_functions().get_device_proc_addr(info.device, swapchain.internal_table.fp_vkGetSwapchainImagesKHR, "vkGetSwapchainImagesKHR");
     detail::vulkan_functions().get_device_proc_addr(info.device, swapchain.internal_table.fp_vkCreateImageView, "vkCreateImageView");
     detail::vulkan_functions().get_device_proc_addr(info.device, swapchain.internal_table.fp_vkDestroyImageView, "vkDestroyImageView");
-    detail::vulkan_functions().get_device_proc_addr(
-        info.device, swapchain.internal_table.fp_vkDestroySwapchainKHR, "vkDestroySwapchainKHR");
+    detail::vulkan_functions().get_device_proc_addr(info.device, swapchain.internal_table.fp_vkDestroySwapchainKHR, "vkDestroySwapchainKHR");
     auto images = swapchain.get_images();
     if (!images) {
         return Error{ SwapchainError::failed_get_swapchain_images };

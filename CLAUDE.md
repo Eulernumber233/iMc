@@ -8,13 +8,13 @@
 
 ## 项目概述
 
-iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Minecraft 启发的体素渲染引擎。核心特性：
+iMc 是一个用现代 Vulkan 1.3 和 C++20 编写的、受 Minecraft 启发的体素渲染引擎。核心特性：
 
 - 基于 section 的区块架构（16×16×16 section，沿 Y 堆叠成 16×CHUNK_HEIGHT×16 的 chunk）
 - 多线程区块管线：**三阶段任务**（Task 1 生成方块数据 → Task 2 用自身 + 4 邻居方块数据一次性构建含边界的完整 mesh → Task 3 用 9 区块（自身+8 Moore 邻居）做完整光照 BFS），由 worker 池执行
-- GPU 实例 arena（size-class 分配器）+ `glMultiDrawElementsIndirect`
-- 8 字节紧凑 `InstanceData`（`packed32 + blockType16 + textureLayer16`）；世界坐标在 shader 内由 `sectionBases[gl_DrawID]` 重建
-- 增量 VBO patch（`glMapBufferRange` + `UNSYNCHRONIZED`）—— 单次改方块只上传变化的面
+- GPU 实例 arena（size-class 分配器）+ GPU 视锥剔除 compute + `vkCmdDrawIndexedIndirect`
+- 8 字节紧凑 `InstanceData`（`packed32 + blockType16 + textureLayer16`）；世界坐标在 shader 内由 `sectionBases[gl_DrawID]`（`shaderDrawParameters`）重建
+- 区块增量上传：per-frame staging buffer + `vkCmdCopyBuffer`，单次改方块只拷贝变化的面；静态帧跳过重复 cull/上传/描述符更新
 - 延迟渲染 + HBAO（蓝噪声 + 时域累积）+ 软阴影（PCSS+VSSM + TAA 降噪）+ 昼夜动态光照 + **体素洪水填充块光照**（多光源 BFS、透明方块衰减、RGBA8 距离缓存、增量精确重传播）
 - 第一人称玩家控制、AABB 物理、地形生成、粒子、UI、第三人称玩家模型
 - **物品系统**：数据/行为分离（`ItemDefinition` + `ItemStack` + 无状态 `Item` 行为），方块物品渲染成真立方体（背包图标 / 掉落物 / 手持），掉落物邻近同类堆叠 + 厚度可视化，背包「光标携带」拖拽（长按脱离 / 拖出丢弃），手持物品复用手臂挥手动画，支持自定义 OBJ 模型物品（如望远镜）
@@ -25,15 +25,15 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 ## 构建系统
 
 - **IDE**：Visual Studio 2022，解决方案 `iMc.sln`
-- **平台**：Windows x64，C++17（`stdcpp17`）
+- **平台**：Windows x64，C++20（`stdcpp20`）
 - **配置**：Debug 与 Release（x64 为主目标）
 - **属性表**：`PropertySheet_debug.props`（Debug）/ `PropertySheet.props`（Release）定义 include/lib 路径与链接库
-- **外部库**：GLFW、GLEW、GLM、Assimp 从 `D:\library\` 链接；jsoncpp 0.5.0 的**头文件**保持外置（`D:\library\libjson\include`），其源码与其余仓库内第三方库（enet / lz4 / entt / imgui / stb / renderdoc_app.h）统一放在 `third_party/`，说明见 `third_party/README.md`
-- **链接的库**：`glew32[d].lib`、`glfw3.lib`、`opengl32.lib`、`assimp-vc143-mt[d].lib`、`unit.lib`、`json_vc71_libmt[d].lib`
+- **外部库**：GLFW、GLM、Assimp 从 `D:\library\` 链接；jsoncpp 0.5.0 的**头文件**保持外置（`D:\library\libjson\include`），其源码与其余仓库内第三方库（vulkan / enet / lz4 / entt / imgui / stb / renderdoc_app.h）统一放在 `third_party/`，说明见 `third_party/README.md`
+- **链接的库**：`glfw3.lib`、`vulkan-1.lib`、`assimp-vc143-mt[d].lib`、`unit.lib`（Vulkan 函数主要经 volk 动态加载）
 - **网络/压缩库**：ENet（`third_party/enet/enet.h`，header-only，`iMc.cpp` 里 `#define ENET_IMPLEMENTATION`）；LZ4（`third_party/lz4/lz4.h`）用于网络与存档的方块数据压缩。两者均随源码内置，无需外链。
 - **调试/测试宏**：`PropertySheet_debug.props` / `PropertySheet.props` 分别定义 `IMC_TEST_HARNESS=1` / `0`。开启时编入自动化测试台、RenderDoc 抓帧、DebugUI/ImGui、TestLights 等调试代码；Release 关闭。
 - **DLL**：预生成步骤把 `bin/debug/` 或 `bin/release/` 的 DLL 拷到输出目录
-- **GL 版本**：上下文请求 **4.6 core**。`gl_DrawID`（GLSL 4.60 内置）必需 —— geometry / shadow 顶点着色器用 `sectionBases[gl_DrawID]` 还原世界空间 section 原点。同时依赖 `glMultiDrawElementsIndirect` + `baseInstance`（4.2/4.3 起进 core）和 SSBO（4.3）。两个顶点着色器都用 `#version 460 core`。
+- **Vulkan 1.3**：仅 Vulkan 后端（OpenGL 已移除）。使用 `dynamicRendering`、`synchronization2`、`shaderDrawParameters`（`gl_DrawID` 等价）、`multiDrawIndirect`、`drawIndirectFirstInstance`、`samplerAnisotropy`、`shaderDemoteToHelperInvocation`。着色器源在 `shader/vk/`，构建期由 `tools/compile_shaders.py` 调用 `glslc --target-env=vulkan1.3` 编译到 `shader/spv/`（Release 加 `-O`）。`VkPipelineCache` 落盘 `cache/vk_pipeline_cache.bin`。
 - **构建**：在 VS2022 打开 `iMc.sln`，选 x64 Debug/Release，编译运行
 - **换行符**：所有源文件必须用 **CRLF**（Windows）换行。新建 `.h`/`.cpp` 时先转 CRLF（如 `unix2dos file.cpp`）再编译。纯 LF 文件会让 MSVC 误解析，报出诸如 "identifier undeclared"、"not a member of struct" 这类明明源码里有的符号的假错误。
 - **文件编码**：含中文（注释）的文件优先 UTF-8 with BOM，与现有文件一致，避免 MSVC 当成 GBK。纯 ASCII 文件可用无 BOM 的 UTF-8。
@@ -50,14 +50,14 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 
 ### 入口与会话流程
 
-> **渲染层边界（2026-12 重构）**：`src/render/` 是唯一允许 `#include <GL/glew.h>`、调用 `gl*` 或出现 `GLuint/GLenum` 等 GL 类型的地方。`src/core.h` 已剥离 GL/GLFW/Assimp/stb，只保留 glm/STL/常量；上层通过 `src/Handles.h` 的 `TextureHandle` 等句柄与 CPU 数据/事件和渲染层交互。GPU 资源（arena/SSBO/纹理/模型/UI 渲染）全部在 `src/render/` 内部管理。
+> **渲染层边界**：`src/render/vk/` 是唯一允许出现 Vulkan 类型/调用的地方；`src/render/vk/` 内部管理全部 GPU 资源（arena/SSBO/纹理/管线/模型/UI 渲染）。`src/core.h` 剥离了 GPU API 依赖，只保留 glm/STL/常量；上层通过 `src/Handles.h` 的 `TextureHandle` 等句柄与 `src/render/RenderSystem.h` 门面交互。
 
 `src/iMc.cpp` —— 仅做最小工作：导出独显标志（`NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance`）、`#define ENET_IMPLEMENTATION` 引入 ENet 实现、`srand(13)`、构造 `CliManager`、解析命令行、`cli.run()`。
 
 `src/CliManager.h/.cpp` —— 会话管理器，是真正的程序骨架：
-- **持久化 GL 上下文**：`initPersistentContext()` 创建一个 1×1 隐藏窗口作为持久上下文，纹理等容器对象加载到这里；后续每个游戏窗口都共享它（`glfwCreateWindow(..., m_persistentCtx)`），所以返回主菜单再开新世界不必重载纹理。
+- **持久化 Vulkan 上下文**：`initPersistentContext()` 经 `render/vk/VkApp` 初始化 GLFW 与持久 `VkContext`（Instance/Device/VMA/管线缓存），纹理等容器对象加载到 `VkTextureMgr` 单例；后续每个游戏窗口共享该设备，所以返回主菜单再开新世界不必重载纹理。
 - **菜单循环**（`run()`）：New World / Load Save / LAN Join / Exit。世界选择、种子输入（FNV-1a 把字符串种子哈希成 64 位）、网络模式（Single / Host）都在这里交互式收集到 `SessionConfig`。
-- **命令行直启**：支持 `--host [port]`、`--join <addr> [port]`、`--world <name>`、`--winpos <x> <y>`，跳过交互菜单（用于多开联机调试）。命令行默认端口 **60011**。
+- **命令行直启**：支持 `--host [port]`、`--join <addr> [port]`、`--world <name>`、`--winpos <x> <y>`，跳过交互菜单（用于多开联机调试）。命令行默认端口 **60011**。`--render-backend` 仅兼容性保留（只支持 Vulkan）。
 - 每个会话：`createWindow()` → 构造 `World` → 若联网调 `world.setupNetworking()` → `runWorldSafe()`（用 SEH `__try/__except` 包住 `world.run()`，崩溃时回菜单而非退出）→ `destroyWindow()`。
 
 ### 核心系统
@@ -84,16 +84,16 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
     - `m_meshInFlight`（`set<ChunkKey>`）：Task 2 在途。
     - `m_loadedChunks`（`ChunkKey → unique_ptr<Chunk>`）：mesh 完整，可渲染可交互。
     - `m_activeChunks`（`vector<Chunk*>`）：`m_loadedChunks` 中在玩家渲染半径内的子集，逻辑更新 + 渲染候选。
-  - **不再持有任何 GPU 资源**：原 `ChunkArena` / SSBO / indirect buffer / GPU 视锥剔除 / 光照 SSBO 全部移到 `src/render/chunk/ChunkRenderer`；`ChunkManager` 只通过只读视图（`getActiveChunks` / `getLoadedChunks` / `getCamera` / `getLightCaches` 等）与版本号/释放事件向渲染层提供 CPU 数据。
-  - **每帧流程（CPU 部分）**：`integrateBlockData`（drain Task 1 结果 → 存入 `m_blockReady` → `notifyNeighborsBlockReady` → `checkAndSubmitMesh` 投递够格的 Task 2，受 `MAX_BLOCK_INTEGRATE_PER_FRAME = 8` 配额）→ `integrateMeshResults`（drain Task 2 结果 → `loadMeshResult` 装入 Chunk 放进 `m_loadedChunks` → `linkNeighbors` → `checkAndSubmitLightBFS` 投递够格的 Task 3，受 `MAX_MESH_INTEGRATE_PER_FRAME = 4` 配额）→ `drainLightResults`（drain Task 3 结果 → 写入 `m_lightCaches` → 标记 dirty，受 `MAX_LIGHT_INTEGRATE_PER_FRAME = 2` 配额）→ `requestMissingChunks`（从中心向外按 Chebyshev 环补满在途队列）→ `updateActiveChunks`。GPU 上传与 draw command 构建由 `ChunkRenderer::sync` 在 `RenderSystem::render` 开头完成：上传活跃 chunk 的脏 section（受 evict 半径与 `max_uploads_per_frame` 过滤）→ 上传脏光照 section/查找表到 SSBO → 构建/剔除 indirect 命令缓冲 + `sectionBases`（`binding=0` SSBO，shader 内由 `gl_DrawID` 索引）→ 每 pass（geometry / shadow）发一次 `glMultiDrawElementsIndirect`。
-  - **GPU slot 驱逐**：由 `ChunkRenderer::sync` 执行；超出 `renderRadius + EVICT_MARGIN_CHUNKS` 的 chunk 释放其 section arena slot，CPU 数据保留；`Section::notifyGpuSlotReleased` 清增量状态，重新入界时强制全量重传。
+  - **不再持有任何 GPU 资源**：GPU arena / SSBO / indirect buffer / GPU 视锥剔除 / 光照 SSBO 全部在 `src/render/vk/chunk/VkChunkRenderer`；`ChunkManager` 只通过只读视图（`getActiveChunks` / `getLoadedChunks` / `getCamera` / `getLightCaches` 等）与版本号/释放事件向渲染层提供 CPU 数据。
+  - **每帧流程（CPU 部分）**：`integrateBlockData`（drain Task 1 结果 → 存入 `m_blockReady` → `notifyNeighborsBlockReady` → `checkAndSubmitMesh` 投递够格的 Task 2，受 `MAX_BLOCK_INTEGRATE_PER_FRAME = 8` 配额）→ `integrateMeshResults`（drain Task 2 结果 → `loadMeshResult` 装入 Chunk 放进 `m_loadedChunks` → `linkNeighbors` → `checkAndSubmitLightBFS` 投递够格的 Task 3，受 `MAX_MESH_INTEGRATE_PER_FRAME = 4` 配额）→ `drainLightResults`（drain Task 3 结果 → 写入 `m_lightCaches` → 标记 dirty，受 `MAX_LIGHT_INTEGRATE_PER_FRAME = 2` 配额）→ `requestMissingChunks`（从中心向外按 Chebyshev 环补满在途队列）→ `updateActiveChunks`。GPU 上传与 draw command 构建由 `VkChunkRenderer::sync` 在 `VkRenderSystem::render` 开头完成：上传活跃 chunk 的脏 section（受 evict 半径与 `max_uploads_per_frame` 过滤）→ 上传脏光照 section/查找表到 SSBO → 构建/剔除 indirect 命令缓冲 + `sectionBases`（binding=0 SSBO，shader 内由 `gl_DrawID` 等价索引）→ 每 pass 发一次 `vkCmdDrawIndexedIndirect`。
+  - **GPU slot 驱逐**：由 `VkChunkRenderer::sync` 执行；超出 `renderRadius + EVICT_MARGIN_CHUNKS` 的 chunk 释放其 section arena slot，CPU 数据保留；`Section::notifyGpuSlotReleased` 清增量状态，重新入界时强制全量重传。
   - **远距离卸载**：超出 `renderRadius + UNLOAD_MARGIN_CHUNKS` 的 chunk 整体卸载（`unloadDistantChunks`），卸载前 dirty chunk 会存盘。
   - **存档集成**：`setSaveManager()`、`saveAllDirtyChunks()`、`doAutoSave()`（按 `auto_save_interval_sec` 定时）。Task 1 在 worker 里会先尝试 `ChunkSaveManager::loadChunk`，磁盘没有才地形生成。
   - **网络集成**：`setNetworkClient(true)` 让客户端跳过本地地形生成；`setNetworkChunkRequester(fn)` 注册回调，缺 chunk 时发 `CHUNK_REQUEST`；`importChunkData(x, z, blocks)` 把网络收到的方块数据塞进管线（绕过生成）；`forceChunkLoad(pos)` 供服务端按需响应。
   - **光照系统集成**：
     - `m_lightCaches`（`unordered_map<uint64_t, SectionLightCache>`）—— CPU 端光照缓存，每 section（16³）存 RGBA8（R/G/B=光色 0–255，A=到最近光源的曼哈顿距离）。由 Task 3 和增量更新两路写入。
-    - **GPU 光照 SSBO 已移入 `ChunkRenderer`**（binding=2 光照数据 + binding=3 section→offset 查找表）；`ChunkRenderer::sync` 读取 `ChunkManager` 暴露的光照缓存/脏集合并上传、管理槽位与按需扩容。延迟光照 pass 通过 `m_chunkRenderer.bindLightSSBOs()` 绑定。
-    - `m_dirtyLightSections`（`unordered_set<uint64_t>`）—— 脏光照 section 集合，任何路径修改光照缓存后插入。替代 per-cache 脏标记，避免每帧 O(N) 全量扫描；由 `ChunkRenderer` 消费后清空。
+    - **GPU 光照 SSBO 已移入 `VkChunkRenderer`**（binding=2 光照数据 + binding=3 section→offset 查找表）；`VkChunkRenderer::sync` 读取 `ChunkManager` 暴露的光照缓存/脏集合并上传、管理槽位与按需扩容。延迟光照 pass 通过 `m_lightingSet3` 绑定（每帧槽描述符指向这两条 SSBO）。
+    - `m_dirtyLightSections`（`unordered_set<uint64_t>`）—— 脏光照 section 集合，任何路径修改光照缓存后插入。替代 per-cache 脏标记，避免每帧 O(N) 全量扫描；由 `VkChunkRenderer` 消费后清空。
     - **Task 3（`JOB_LIGHT`）**：当 chunk 自身及 **8 个 Moore 邻居**全部 loaded 时投递。`LightBuildInput` 携带 9 个 chunk 的 BlockBox（shared_ptr 零拷贝），worker 做 3×3 区域完整 BFS，产出 `LightBuildResult`（中心 chunk 的 16 个 section 光照数据 + per-section 光源位置列表）。主线程 `drainLightResults` 消费（受 `MAX_LIGHT_INTEGRATE_PER_FRAME=2` 配额）。
     - **增量光照更新**（`updateLighting`）：`PendingLightChange` 记录方块变动的 old/new BlockType，区分四种情况：空气→光源（新增光源）、光源→空气（移除光源）、空气→不透明（遮挡）、不透明→空气（去遮挡）。统一策略：清空受影响区域 + 找出邻近光源 + 多源合并 BFS 重传播。稠密 chunk 网格 + last-chunk 缓存优化 BFS 内 blockQuery（零哈希查找）。
     - **光源管理**：光源属性从 `BlockType` 静态表派生（`getLightDefForBlock`），遵循「唯一数据源」原则，无独立的 `LightSource` 结构体或光源注册表。压缩光源坐标 16-bit（localX:4 + worldY:8 + localZ:4），存在 Section 的 `m_lightSources` 向量中供 `sourceQuery` 使用。
@@ -103,37 +103,27 @@ iMc 是一个用现代 OpenGL（4.6 core profile）和 C++17 编写的、受 Min
 - **Section**（`src/chunk/Section.h/.cpp`）—— GPU mesh 存储单元。持有：
   - `m_box: std::shared_ptr<BlockBox>` —— section 的 16-bit/格 方块状态数据 + 一把读写锁，打包在 `BlockBox`（`src/chunk/BlockBox.h`）里（见下方「区块数据唯一来源」）。方块数组每格低 8 位 `BlockType`，bits 8–11 `orient`，bits 12–15 预留。公开 API **只认 `BlockState`** —— `getBlock` 返回 `BlockState`，`setBlock(x,y,z, BlockState)` 写完整状态（持 `m_box->mutex` 写锁）。`addFaceLocal(x,y,z, BlockFace, BlockState)` 同理（orient 从 state 读出后塞进 `InstanceData.packed`）。`shared_ptr` 让 `adoptFrom` / `setBox` 是指针移动而非拷贝。Section 显式禁拷贝（防两个 Section 共享同一 box）、保留 move。
   - `m_instanceData`（可见面向量）和 `m_PosToInstanceIndex`（`BlockFaceLocKey → index` 映射）。
-  - `m_gpuSlot` 是 API 中立的 `SectionGpuSlot` POD（offset/capacity/count），真正 GPU 句柄和 arena 在 `render/chunk/`。
+  - `m_gpuSlot` 是 API 中立的 `SectionGpuSlot` POD（offset/capacity/count），真正 GPU 句柄和 arena 在 `render/vk/chunk/`。
   - `isEmpty()` 是"无可见面"的权威信号（查 index map，不查 vector）。
-  - 增量上传状态机：`m_dirty`（本帧需上传）/ `m_dirtyIndices`（上次上传后改动的索引，供 `ChunkArena::patch`）/ `m_freeSlots`（`BLOCK_ERRER` 占位位置，`addFaceLocal` 复用）/ `m_fullRebuildPending`（强制下次走全量 `reupload`）/ `clearDirty()`（上传成功后重置）。
+  - 增量上传状态机：`m_dirty`（本帧需上传）/ `m_dirtyIndices`（上次上传后改动的索引，供 `VkChunkRenderer` 增量 staging 拷贝）/ `m_freeSlots`（`BLOCK_ERRER` 占位位置，`addFaceLocal` 复用）/ `m_fullRebuildPending`（强制下次走全量 `reupload`）/ `clearDirty()`（上传成功后重置）。
   - **建图即 reserve**：`rebuildVisibilityInternal` 末尾为 `m_instanceData` 和 `m_PosToInstanceIndex` 各多 reserve 1024 项。这在 worker 线程做，使 Task 2 缝边界面（每 section 最多约 1024 个边界面）时不触发堆分配和 rehash —— 全局 malloc 锁下的堆分配曾是实测瓶颈。
   - **光照数据**：`m_lightData`（`shared_ptr<SectionLightData>`，16³ RGBA8 格，含 RGB + 曼哈顿距离）和 `m_lightSources`（`shared_ptr<vector<uint16_t>>`，压缩光源坐标）。由 Task 3 产出写入，增量更新时通过 swap-and-pop 维护光源列表。`m_lightDirty` 标记光照数据是否有待上传的变更。
 
-- **ChunkRenderer**（`src/render/chunk/ChunkRenderer.h/.cpp`）—— 区块 GPU 渲染数据管理器（GL 实现）：拥有 `ChunkArena`、`SectionKey → slot` 映射、indirect buffer、sectionBases SSBO、光照 SSBO、GPU 视锥剔除 compute、VSM caster/几何变更队列。每帧由 `RenderSystem::render` 开头的 `sync(chunkManager)` 拉取 CPU 状态并完成上传/剔除/命令构建。`ChunkManager` 不再依赖 GL。
+- **VkChunkRenderer**（`src/render/vk/chunk/VkChunkRenderer.h/.cpp`）+ **VkChunkArena**（`VkChunkArena.h/.cpp`）—— 区块 GPU 渲染数据管理器。拥有 size-class GPU 实例 arena（区间空闲表，分配/释放 O(1)）、section→slot 映射、每帧槽 staging / indirect / sectionBases / cullParams 缓冲、光照 SSBO、GPU 视锥剔除 compute（`frustum_cull.comp`）与 VSM caster/几何变更队列。每帧由 `VkRenderSystem::render` 开头的 `sync` 拉取 CPU 状态：增量上传脏 section、更新光照 SSBO、重建 draw list；**静态帧跳过**（draw list 代与剔除参数未变时跳过 sectionBases/indirect/cullParams 写入、`recordPrePass` 不 dispatch compute，FrameUniforms UBO 逐字节比较后不变不写，描述符仅在缓冲重分配时重写）。
 
-- **ChunkArena**（`src/render/chunk/ChunkArena.h/.cpp`）—— GPU VBO 分配器。Size-class 分配器，类 `{64, 256, 768, 1536, 3072, 6144, 12288}` 个实例，每类一条 free list；新分配优先从 bump cursor 取，freed slot 留在所属类（不合并，保持 alloc/free O(1)）。分配用 1.5× 超额吸收 section 增长。后备 VBO 可用 `glCopyBufferSubData` 增长且保留所有活 slot 偏移。两条上传路径：
-  - `reupload(slot, data, count)` —— 全量 `glBufferSubData`；count 超容量则换更大 size class。
-  - `patch(slot, data, dirtyIndices, indexCount, newCount)` —— 增量上传。用 `GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT`（无 `INVALIDATE_RANGE`，未触碰字节保留旧 GPU 值）map `[minIdx, maxIdx]` 一次，只写脏位置，unmap。**调用方须保证 GPU 当前没在读该 slot** —— `ChunkRenderer::sync` 在 `RenderSystem::render` 的最开头（任何绘制之前）跑，故成立。
-
-- **ChunkWorkerPool**（`src/chunk/ChunkWorkerPool.h/.cpp`）—— 线程池（worker 数由 `worker_threads` 决定，0=自动），三种任务：
-  - `JOB_BUILD`（Task 1）：`submitBuild(pos)` → worker 先试 `ChunkSaveManager::loadChunk`，没有则 `TerrainGenerator::fillChunkBuffer`，产出 `BlockDataResult`（纯方块数据）。
-  - `JOB_MESH`（Task 2）：`submitMeshBuild(MeshBuildInput)` → worker 用自身 + 4 邻居方块数据构建含边界的 16 个 section，产出 `ChunkBuildResult`。
-  - `JOB_LIGHT`（Task 3）：`submitLightBuild(LightBuildInput)` → worker 用 9 区块（自身+8 Moore 邻居）的 BlockBox 做完整光照 BFS，产出 `LightBuildResult`（中心 chunk 的 16 个 section 光照数据 + per-section 光源列表）。BFS 使用 per-source 小 visited 数组（≤31³≈30KB）、可跨邻居传播但仅写中心 chunk 结果。走**独立队列** `m_lightJobs` + `m_lightJobRunning` 原子互斥（单 worker 消费），与 Task 1/2 队列解耦。
-  - 单 `m_jobs` deque（FIFO，Task 1/2 等优先）+ 条件变量。三个完成队列：`m_blockDone` / `m_meshDone` / `m_lightDone` 都是 `std::deque<std::unique_ptr<...>>`（unique_ptr 让重对象构造在锁外，锁内只 push 指针）。主线程 `drainBlockData()` / `drainMeshResults()` / `drainLightResults()` 用 swap O(1) 取走。
-  - 四把锁：`m_jobMutex`（任务队列）、`m_blockDoneMutex`、`m_meshDoneMutex`、`m_lightDoneMutex`。
-  - `setSaveManager(sm)` 让 worker 能在 Task 1 里读盘。
-
-- **RenderSystem**（`src/render/RenderSystem.h/.cpp`）—— 延迟渲染管线（持有 `ChunkRenderer m_chunkRenderer`，每帧 render 开头先 `sync`；通过 `render/gl/` 使用 Shader/TextureMgr，通过 `render/ui/UIRenderer` 画 UI）：
-  1. **G-Buffer pass**（position / normal / albedo / properties）—— 一次 `glMultiDrawElementsIndirect` 画所有可见 section
-  2. **HBAO pass**（单帧地平线角 AO）+ AO 时域累积 + blur
-  3. **Shadow map pass**（定向光，PCSS+VSSM + CSM 级联阴影映射，最多 4 级）—— 复用同一 MDI 命令缓冲 + 同一 SectionBases SSBO；近处高分辨率、远处低分辨率
-  4. **延迟光照 pass**（写入 `m_lightingFBO`）—— 组合阳光+环境光+**块光照**（从光照缓存 SSBO 采样，见光照系统）+ 自发光
-  5. blit 到 `m_compositeFBO`（带深度，支持后续正向渲染）
-  6. **正向 pass**：方块选中轮廓、3D 模型、**远程玩家模型**、粒子、UI
-  7. blit 到默认帧缓冲上屏
-  - **昼夜动态光照**：太阳绕 YZ 平面旋转，`m_sunIntensity` 平滑过渡昼夜，`m_sunWarmth` 控制色温（冷白 ↔ 暖橙）。完全在 RenderSystem 内管理。`toggleWeather()`（G 键）切换天气。
-  - **远程玩家渲染**：`renderRemotePlayers(NetManager*, ...)` 遍历 `NetManager::getPlayers()`，用 `m_remotePlayerRenderer`（CPU 几何在 `m_remotePlayerModel`）+ 按皮肤名缓存的纹理（`m_skinTextures`）绘制其他玩家。
-  - `BlockRenderer` 用一个绑定到 arena VBO 的 VAO（arena 增长时重绑）。共享面 quad 在静态 VBO+EBO。逐实例属性从 arena 经 `baseInstance` 取：location 5 = `packed`（uint32，含 x/y/z/face/orient），location 7 = `blockType`（uint16），location 8 = `textureLayer`（uint16）。世界空间方块中心在顶点着色器里 `sectionBases[gl_DrawID].xyz + (lx, ly, lz) + 0.5` 重建。geometry / shadow pass 画前都 `glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, sectionBaseSSBO)`。
+- **VkRenderSystem**（`src/render/vk/VkRenderSystem.*`，门面 `src/render/RenderSystem.*` 委托）—— Vulkan 延迟渲染管线（Vulkan 1.3、全 dynamic rendering、sync2）：
+  1. **G-Buffer pass**（`g_buffer.*` + `VkChunkRenderer`）—— 4 颜色附件（position/normal RGBA16F、albedo/properties RGBA8）+ D32 深度；GPU 视锥剔除后一次 `vkCmdDrawIndexedIndirect` 画所有可见 section；
+  2. **HBAO / 时域累积 / blur**（`VkAoPass`）；
+  3. **阴影**：CSM 4 级联 + PCSS 可见度 + 时域累积（`VkShadowPass`），或 **VSM**（`VkVirtualShadowMap`：GPU 页标记 + 逐页深度 + 可见度，动态 caster 玩家 AABB 标脏）；`shadow_mode` 运行时切换；
+  4. **延迟光照**（`deferred_lighting.*`）—— 输出到每帧槽 composite RGBA16F；结束前拷贝出 lighting 快照（测试读回）；组合阳光+环境光+块光照 SSBO+自发光+点光数组；
+  5. **正向 pass**（`VkForwardRenderer`）—— 本机模型+手持物、远程玩家、掉落物、测试灯光、粒子、描边（composite 色 + 复用 G-Buffer 深度），并快照深度供测试读回；
+  6. **TAA / 合成**（`VkTaaPass`）—— composite → TAA 历史 ping-pong → 拷贝到交换链；
+  7. **第一人称 pass**（`VkForwardRenderer`，相机空间 70° 投影 + 镜头 bob，清深度后画到交换链）；
+  8. **UI / ImGui pass**（`VkUIRenderer` + `VkImGuiBackend`）—— 准星/hotbar/背包/数字/图标与 F1 面板叠加到交换链；
+  9. 拷到 `m_lastFrame`（测试读回）并 present。
+  - **每帧槽（2 帧重叠）** 各自拥有命令缓冲/fence/信号量、G-Buffer、UBO/SSBO/描述符与光照快照；跨帧历史（AO/阴影/TAA）由提交端信号量串行化。
+  - **昼夜动态光照**（太阳绕 YZ 平面旋转、`m_sunIntensity`/`m_sunWarmth`）与测试点光打包在 `VkRenderSystem` 内；`toggleWeather/emitBlockDebris/getParticleCount` 转发到 `VkForwardRenderer`。
+  - **测试读回** `capturePassToPPM`：`final`（交换链拷贝）、`lighting`（光照快照）、`position/normal/albedo/properties/depth`（G-Buffer 或场景深度快照）、`ao`、`shadowvis`。
 
 ### 区块数据唯一来源（`BlockBox` + section 读写锁）
 
@@ -197,17 +187,17 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 - **PlacementContext**（`src/item/Item.h`）—— `{adjacentPos, hitFace, playerForward}`，由 `Player::tryPlaceBlock` / `tryBreakBlock` 传入 `Item::onRightClick` / `onLeftClick`。`BlockItem::onRightClick` 用 `GetBlockProperties(type).hasAxis` 决定是否从 `hitFace` 推 orient（轴向块如木头）还是写 `ORIENT_NONE`。`BlockFace` 数值 0..5（RIGHT/LEFT/FRONT/BACK/UP/DOWN）刻意与 `BlockOrient` 0..5 相同，`orientFromHitFace` 就是个 `static_cast`。
 - **TerrainGenerator**（`src/generate/`）—— Perlin 噪声地形。`fillChunkBuffer(BlockState*, ivec2)` 是 worker 用的线程安全路径（无共享可变状态），每格写 `ORIENT_NONE` —— 轴向块由放置侧代码产生，不由世界生成产生。
 - **Collision**（`src/collision/`）—— `AABB`（玩家碰撞）、`Ray`（方块拾取）、`PhysicsConstants.h`。
-- **Particle**（`src/render/particle/`）—— GPU compute shader 粒子（`GPUParticleSystem`）、基于 ECS 的 CPU 粒子（`ECSParticleSystem`），由 `ParticleManager` 管理。
-- **Model**（`src/model/` + `src/render/model/`）—— `src/model/` 负责 CPU 模型/动画（`PlayerModel` 几何数据+挥手状态、`PlayerAnimator`、`SkinManager`、`PlayerHandConfig`）；`src/render/model/` 负责 GPU 模型渲染（Assimp 加载的 `Mesh`/`Model`、`PlayerModelRenderer` 的 VAO/VBO/皮肤纹理与绘制）。
-- **UI**（`src/UI/` + `src/render/ui/`）—— `src/UI/` 只保留数据/布局/交互（`UIManager`、`UIHotbar`、`UIInventory`、`UISlot`、`UINumber` 像素缓冲；无 GL）；`src/render/ui/UIRenderer` 遍历组件树完成全部 UI GL 绘制、纹理缓存与 ImGui 无关的 quad 批处理。`UISlot::setContent` 的 `iconTexOverride` 为 `TextureHandle`（方块物品等距立方体图标）。
+- **Particle**（`src/render/vk/objects/VkForwardRenderer.*`）—— CPU 模拟天气雪 + 方块碎屑 + billboard 渲染（替代 GL 测试性 GPU compute 粒子）。
+- **Model**（`src/model/` + `src/render/vk/objects/VkForwardRenderer.*`）—— `src/model/` 负责 CPU 模型/动画（`PlayerModel` 几何数据+挥手状态、`PlayerAnimator`、`SkinManager`、`PlayerHandConfig`）；Vulkan 正向渲染器用 Assimp 加载模型/皮肤纹理并按路径缓存材质，绘制本机/远程玩家、手持物、掉落物与 OBJ 自定义物品。
+- **UI**（`src/UI/` + `src/render/vk/ui/VkUIRenderer.*`）—— `src/UI/` 只保留数据/布局/交互（`UIManager`、`UIHotbar`、`UIInventory`、`UISlot`、`UINumber` 像素缓冲，无 GPU API）；`VkUIRenderer` 遍历组件树做 2D quad 批处理（纹理来自 `VkTextureMgr`；UINumber/UIText 动态纹理按版本重建、旧图延迟 2 帧回收），在第一人称 pass 后画到交换链。`UISlot::setContent` 的 `iconTexOverride` 为 `TextureHandle`（方块物品等距立方体图标）。
 - **Light**（`src/chunk/light/`）—— 体素洪水填充块光照系统（CPU 数据/算法，归在 chunk 下）：
   - `LightSource.h` —— 光源属性静态表（`LightDef`：color/intensity/radius），从 `BlockType` 派生（目前支持萤石和火把）。`kMaxLightRadius=16.0f`。压缩 16-bit 光源坐标（localX:4 + worldY:8 + localZ:4），存在 Section 的 `m_lightSources` 中。
   - `LightCache.h` —— `SectionLightCache`：每 section（16³=4096 格）RGBA8 缓存。`set`/`get`/`maxSet`（逐分量 max-clamp 写入，多源混合用）/`writeRawData`（Task 3 整块回填）。A 通道存到最近光源的**曼哈顿距离**（0=光源格，255=无光照），供增量更新精确计算衰减。
   - `LightPropagation.h/.cpp` —— 体素 BFS 传播引擎。`propagateMultiSource`（多光源同时入队，共享 visited+queue，每格仅访问一次）、`propagateSingle`/`propagateAll`/`propagateRegion`、`propagateOcclusion`/`propagateDeocclusion`（统一「清空+重传播」策略，不再依赖估算）。支持透明方块衰减（水+2，树叶+1 等效距离）。使用 `thread_local` ring buffer + per-source visited 数组。
-- **Shader**（`src/render/gl/Shader.h/.cpp`）—— 着色器程序加载。支持 **Program Binary 磁盘缓存**：缓存文件名 = 所有着色器路径拼接的 FNV-1a 哈希（`cache/shaders/<hash>.bin`），命中则直接灌入 GL 程序对象跳过编译链接；文件缺失/驱动变更/校验失败则从源码重编并重写缓存。`force_recompile_shaders` 配置字段（或命令行 `--rebuild-shaders`）可强制忽略缓存全量重编。
-- **DebugUI**（`src/debug/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板（受 `IMC_TEST_HARNESS` 控制）；ImGui 的 GL 后端调用封装在 `src/render/gl/GLContext.cpp` 的 `debugUiBackend*`。实时调整手持物品的 first-person TRS（`held_display.json`），值即时写进 `HeldDisplayRegistry`、下一帧生效。含 ImGui 官方 Demo 窗口开关。可见时释放鼠标光标，隐藏时恢复第一人称锁定。
-- **TextureMgr**（`src/render/gl/TextureMgr.h/.cpp`）—— 从 `assets/textures/` 加载纹理数组，由 `textures_config.json` 配置。
-- **GLContext / GL 资源初始化**（`src/render/gl/GLContext.h/.cpp`）—— 持久化 GL 上下文创建、GLEW、TextureMgr 加载、纹理层查表回调注册、物品图标纹理加载、视口/呈现、GL 错误轮询与 Dear ImGui OpenGL3 后端封装；`CliManager`/`World`/`TestHarness`/`DebugUI` 只调用这些 API 中立接口。
+- **Shader / 管线**（`src/render/vk/VkShader.*`、`util/VkPipelineBuilder.*`）—— 加载 `shader/spv/` 离线编译产物（`tools/compile_shaders.py` PreBuildEvent 调用 `glslc --target-env=vulkan1.3`，Release 加 `-O`）；SPIRV-Reflect 反射自动生成描述符 set 布局与 push constant 范围并构建 dynamic rendering 管线。`VkContext` 持有 **`VkPipelineCache` 磁盘缓存**（`cache/vk_pipeline_cache.bin`，shutdown 时保存）；`force_recompile_shaders`（或 `--rebuild-shaders`）忽略旧缓存。
+- **DebugUI**（`src/debug/DebugUI.h/.cpp`）—— F1 开合的 Dear ImGui 调试面板（受 `IMC_TEST_HARNESS` 控制）；ImGui 后端为 `src/render/vk/ui/VkImGuiBackend.*`（`imgui_impl_glfw` + `imgui_impl_vulkan`，dynamic rendering，`imconfig.h` 定义 `IMGUI_IMPL_VULKAN_USE_VOLK`）。World 在渲染命令录制前构建 ImGui 帧，`VkRenderSystem::recordFrame` 在 UI 之后把 ImDrawData 录进同一命令缓冲。实时调整手持物品 TRS（`held_display.json`）、Shadow/VSM 面板、ImGui Demo。
+- **TextureMgr**（`src/render/vk/objects/VkTextureMgr.*`）—— 从 `assets/textures/` 加载方块纹理数组（mip + 各向异性）、2D UI/图标纹理、Cube 纹理与采样器缓存，对外用 `TextureHandle`；提供 `loadItemIcons()` 与 `registerTexture2DFromRGBA()`（离屏图标注册）。
+- **VkApp / VkContext / VkSwapchain**（`src/render/vk/`）—— 持久 Vulkan 上下文（Instance/PhysicalDevice/Device/GraphicsQueue/VMA/VkPipelineCache）、VkTextureMgr 加载、纹理层查表回调注册、物品图标加载、GLFW_NO_API 窗口与交换链生命周期；`CliManager`/`World`/`TestHarness`/`DebugUI` 只调用 `VkApp.h` / `RenderSystem` 门面。
 - **RuntimeConfig**（`src/RuntimeConfig.h/.cpp`）—— 单例，首次访问时加载 `assets/runtime_config.json`。改 JSON 即可调参，不必重编。支持 **文件热重载**（`HotReload.h`）：每 0.25s 检测文件修改时间，变更时自动重新读入 JSON 覆盖运行时值，解析失败保留旧值自愈。仅对主线程消费的配置即时生效（渲染/光照/AO 等）；worker 线程读取的字段（线程数/渲染半径等启动期一次性值）重读后不生效。当前字段见下。
 - **Profiler**（`src/debug/Profiler.h/.cpp`）—— 轻量 CPU 分析器。`PROFILE_SCOPE("name")` 计时一个块；`Profiler::frame()`（主循环每次调）在 RuntimeConfig 启用时每秒打印聚合的 top section。
 - **HotReload**（`src/debug/HotReload.h`）—— 单例 header-only 通用文件热重载机制。`watch(path, callback)` 注册文件+变更回调，`poll()` 每帧主线程调用（0.25s 节流），文件修改时间变化时触发回调。用于 `runtime_config.json` 和 `held_display.json` 的改后即刻生效。
@@ -219,21 +209,20 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 - **`ItemDefinition`**（`src/item/ItemDefinition.h`）—— 物品静态数据资产：id / 显示名 / 图标 / 类别 / 最大堆叠 / 耐久 / 模型类型 / 对应方块类型 / 行为标识。`ItemModelType` 枚举 `EXTRUDED_2D`（挤出 2D 图标）/ `BLOCK_CUBE` / `CUSTOM_MODEL`（外部 OBJ）。运行时字段 `iconTexture`（平面图标）与 `guiIconTexture`（方块等距立方体图标，非方块 = 无效），均为 API 中立的 `TextureHandle`。`isBlockItem()` = `category==BLOCK && blockType!=AIR`。
 - **`ItemStack`**（`src/item/ItemStack.h`）—— 背包每格 / 掉落物运行时内容：`def` 指针 + count + durability。`empty()` / `sameItem()` / `maxStack()`。
 - **`Item`**（`src/item/Item.h`）—— 无状态行为对象，`ItemFactory` 按 `behavior` 字段绑定；对 `ItemStack` 操作（放置减 count、使用减耐久）。
-- **`ItemRegistry`**（`src/item/ItemRegistry.h/.cpp`）—— 单例，纯 JSON 加载 `assets/item_registry.json`（jsoncpp 0.5.0 老 API + 注释剥离），不涉及 GL。图标纹理由 `render/gl/GLContext.cpp` 的 `loadItemIcons` 按 `debug_mode`/`load_in_debug` 过滤加载并回填 `TextureHandle iconTexture`；图标注册名带 `itemicon_` 前缀避免与方块纹理撞名。`forEachMutable` 供渲染层回填 `guiIconTexture`。加图标后跑 `python tools/gen_item_registry.py`（合并式，保留手工编辑）。
+- **`ItemRegistry`**（`src/item/ItemRegistry.h/.cpp`）—— 单例，纯 JSON 加载 `assets/item_registry.json`（jsoncpp 0.5.0 老 API + 注释剥离），不涉及 GL。图标纹理由 `render/vk/objects/VkTextureMgr.cpp` 的 `loadItemIcons` 按 `debug_mode`/`load_in_debug` 过滤加载并回填 `TextureHandle iconTexture`；图标注册名带 `itemicon_` 前缀避免与方块纹理撞名。`forEachMutable` 供渲染层回填 `guiIconTexture`。加图标后跑 `python tools/gen_item_registry.py`（合并式，保留手工编辑）。
 
-**方块物品立方体渲染**（`src/render/item/BlockItemModel.h/.cpp`）：为 `category==block` 的物品建居中单位立方体，**逐面纹理层走 `BlockFaceType::getTextureLayer`（与地形同源）**，`block_item.vert/frag` 采样方块纹理数组（`sampler2DArray`）。三处使用：
+**方块物品立方体渲染**（`src/render/vk/objects/VkForwardRenderer.*`）：为 `category==block` 的物品建居中单位立方体，**逐面纹理层走 `BlockFaceType::getTextureLayer`（与地形同源）**，`block_item.vert/frag` 采样方块纹理数组（`sampler2DArray`）。三处使用：
 
-1. **背包 / 快捷栏图标**：`RenderSystem::generateBlockIcons()` 在 `initialize()` 末尾用离屏 FBO **等距渲染**成 2D 图标纹理，回填 `guiIconTexture`，UISlot 用 `iconTexOverride` 优先取用。**注意**：FBO 原点在左下、UI 采样按纹理 row0=顶，两者 Y 相反，故 ortho 上下边要对调（`glm::ortho(l,r,top,bottom,...)`，top>bottom）令渲染竖直翻转抵消，否则图标上下颠倒。
+1. **背包 / 快捷栏图标**：`VkForwardRenderer::generateBlockIcons()` 在 `initialize()` 末尾用离屏 dynamic rendering（RGBA8 + D32）**等距渲染**后读回像素，`VkTextureMgr::registerTexture2DFromRGBA` 注册并回填 `guiIconTexture`，UISlot 用 `iconTexOverride` 优先取用。**注意**：裁剪空间 Y 与行序约定 —— 正交投影用 `orthoRH_ZO(l,r,+h,-h,near,far)`（bottom/top 对调）保证图标正立。
 2. **掉落物**（世界空间）；3. **手持**（相机空间）。
-- `BlockItemModel::hasValidTextures` 兜底：`BlockFaceType` 里没注册纹理层的方块（如缺 sand 层）退回挤出 2D 图标，避免整块显示成错误纹理。
-- `BlockItemModelCache` 单例（VAO 不跨 GL 上下文，`initialize` 里 `clear()`）。
-- 自定义 OBJ 物品（`model_type:custom_model` + `model_path`，如 spyglass）：`RenderSystem::getItemModel` 按路径懒加载缓存 `Model`，用模型着色器 `mode.vert/frag` 渲染。
+- `VkForwardRenderer::blockItemHasValidTextures` 兜底：`BlockFaceType` 里没注册纹理层的方块（如缺 sand 层）退回挤出 2D 图标，避免整块显示成错误纹理。
+- 自定义 OBJ 物品（`model_type:custom_model` + `model_path`，如 spyglass）：`VkForwardRenderer::ensureObjModelGpu` 按路径懒加载缓存 `Model`（Assimp）并用 `mode.vert/frag` 渲染。
 
 **掉落物**（`src/item/DroppedItem.h`、`DroppedItemManager.h/.cpp`）—— 单机本地实体（**不联网同步**）：重力 + AABB 落地 + 旋转/浮动动画 + 靠近玩家自动拾取。**堆叠**：同类掉落物先相互吸引（`ATTRACT_RANGE`）聚拢，再 `mergeNearby` 合并（上限 = `maxStack`）；渲染按 count 分 1~5 视觉层，立方体在 x/z 抖动叠高、挤出卡片沿本地 z 铺开，形成厚度感。破坏方块掉落 / F 键丢弃 / 拖拽丢弃都生成掉落物。
 
 **背包「光标携带」拖拽**（`Player::m_cursorStack` + `World::updateInventory`）：鼠标本身作为一个物品格。长按某格 >0.18s → 该格整栈**脱离**到 `m_cursorStack`（**不占背包格**，源格清空 → 背包腾一格可继续吸附掉落物，故背包开时不再冻结掉落物 update）；光标图标（`UIInventory::m_cursorSlot`，含数量角标）随鼠标移动；释放落到目标格（放下 / 合并 / 交换）或**拖出面板外**（`panelContains` 判定）则丢弃到世界；关背包时 `returnCursorToInventory` 收尾（尽量塞回，塞不下丢出）。`Player` API：`pickUpToCursor` / `placeCursorToSlot` / `dropCursorStack` / `returnCursorToInventory`。
 
-**手持物品（第一人称）**：持物时**隐藏手臂**（否则重叠），物品复用手臂挥手动画——CPU 侧 `PlayerModel::advanceHandSwing` 抽出挥手状态机返回 `HandSwing{pitch,roll,lift}`，`RenderSystem::renderFirstPersonHand` 每帧只推进一次并把 `swingMat`/挥手量交给 `PlayerModelRenderer` 绘制手臂或叠加到物品变换。破坏方块 = 长按左键 → 持续挥。
+**手持物品（第一人称）**：持物时**隐藏手臂**（否则重叠），物品复用手臂挥手动画——CPU 侧 `PlayerModel::advanceHandSwing` 抽出挥手状态机返回 `HandSwing{pitch,roll,lift}`，`VkForwardRenderer::prepareFrame` 每帧推进一次，`recordFirstPersonPass` 绘制手臂/手持物并叠加挥手变换。破坏方块 = 长按左键 → 持续挥。
 
 ### 运行时配置（`assets/runtime_config.json`）
 
@@ -273,15 +262,16 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
 
 ### 着色器
 
-所有 GLSL 在 `shader/`。延迟管线用 `g_buffer.*`、`hbao.*`（单帧 HBAO）、`ao_accumulate.frag`（AO 时域累积）、`hbao_blur.*`、`shadow_mapping_depth.*`、`shadow_visibility.frag` + `shadow_accumulate.frag`（PCSS + 阴影时域累积）、`deferred_lighting.*`、`taa_resolve.*`（最终画面 TAA）。正向 pass 用 `outline.*`、`mode.*`（3D 模型 / 玩家 / 手持 OBJ 物品）、`item.*`（挤出 2D 物品，alpha discard）、`block_item.*`（方块物品立方体，采样方块纹理数组 `sampler2DArray`）、`particle.*`、`ui.*`。
+GLSL 源全部在 `shader/vk/`（`#version 460`，显式 set/binding/location），构建期由 `tools/compile_shaders.py` 编译到 `shader/spv/`（对应相对路径 + `.spv`；`--release` 加 `-O`）。延迟管线文件：`deferred_lighting.*`、`chunk/g_buffer.*`、`chunk/frustum_cull.comp`、`passes/hbao.*`、`passes/ao_accumulate.frag`、`passes/hbao_blur.*`、`passes/shadow_mapping_depth.*`、`passes/shadow_visibility.frag`、`passes/shadow_accumulate.frag`、`passes/vsm_mark.comp`、`passes/vsm_depth.*`、`passes/vsm_visibility.frag`、`passes/taa_resolve.*`、`passes/swapchain_copy.frag`；正向/UI：`objects/mode.*`、`objects/model_depth.*`、`objects/block_item.*`、`objects/item.*`、`objects/outline.*`、`objects/test_light.*`、`objects/particle.*`、`ui/ui.*`。
 
-- `g_buffer.vert` 和 `shadow_mapping_depth.vert` 是 `#version 460 core`。两者解包逐实例 `packed` 属性（x/y/z/face）并从 `binding=0` 的 SSBO 读 `sectionBases[gl_DrawID].xyz` 还原世界空间方块中心。其余着色器保持原版本。
-- `g_buffer.frag` 丢弃 `BLOCK_ERRER` 占位面 —— 这让 section 可以把复用/释放的面 slot 留在原地而不必急着 compact。`Section::removeFaceLocal` 把 slot 标 ERRER 并把索引压入 `m_freeSlots` 供 `addFaceLocal` 回收。
-- `deferred_lighting.frag` —— 延迟光照 pass 的片段着色器。通过 `binding=2` 的 `LightCacheSSBO`（RGBA8 扁平数组）和 `binding=3` 的 `SectionMapSSBO`（相对 section 坐标 → lightData 偏移，-1=无数据）采样体素块光照。`sampleLightCache(worldPos)` 按世界坐标查表 → 解包 RGB → 乘 albedo×AO 叠加到最终光照。采样位置沿法线偏移 0.01 确保读取的是面外侧空气格的光照而非方块自身格。
+- `chunk/g_buffer.vert` 与 `passes/shadow_mapping_depth.vert` 解包逐实例 `packed` 属性（x/y/z/face）并从 binding=0 的 SSBO 读 `sectionBases[gl_DrawID].xyz` 还原世界空间方块中心（`shaderDrawParameters`）。
+- `chunk/g_buffer.frag` 丢弃 `BLOCK_ERRER` 占位面 —— section 复用/释放的面 slot 留在原地，由 `m_freeSlots` 回收。
+- `deferred_lighting.frag` —— 深度重建、昼夜能量、块光照 SSBO（set3：光照数据 + section 查找表）、点光数组、自发光；`sampleLightCache(worldPos)` 按法线偏移 0.01 采样面外侧空气格光照。
+- 坐标/投影约定：相机投影统一 `perspectiveVulkan`（`perspectiveRH_ZO` + Y 翻转 → CCW + BACK）；光空间矩阵用 `glm::lookAt`/`orthoRH_ZO`（CW + BACK，z 直接比较 [0,1]）；全屏 pass 深度直接取 [0,1]。
 
 ### 线程模型
 
-- **主线程**：所有 GL 调用、`setBlockAndUpdate` / raycast / 碰撞 / arena 上传、`m_loadedChunks` / `m_blockReady` 容器变更、管线调度、网络 poll/dispatch、玩家更新。
+- **主线程**：所有 Vulkan 调用与命令录制、`setBlockAndUpdate` / raycast / 碰撞 / arena/光照上传、`m_loadedChunks` / `m_blockReady` 容器变更、管线调度、网络 poll/dispatch、玩家更新。
 - **Worker 线程**（ChunkWorkerPool）：
   - `JOB_BUILD`（Task 1）：`ChunkSaveManager::loadChunk`（线程安全）或 `TerrainGenerator::fillChunkBuffer`，切片产出 16 个 `BlockBox`。worker 看不到任何 `Chunk` 对象。
   - `JOB_MESH`（Task 2）：共享 self 的 16 个 box（无锁，self 还没 LOADED 玩家碰不到），对邻居 box **持读锁拷边界一层**构建含边界的完整 mesh，产 `ChunkBuildResult`。
@@ -292,26 +282,17 @@ Minecraft Anvil 风格的区块持久化。目录结构：`saves/<worldName>/wor
   - 重活（mesh 数据分配、Section 移动构造、`ChunkBuildResult` 构造）都在锁外；锁只保护 O(1)~O(一层) 的方块数据访问。
 - **存档 I/O 线程安全**：`ChunkSaveManager` 用 `m_ioMutex` 串行化 `loadChunk`/`saveChunk`/region 缓存访问，因为 worker 线程会在 Task 1 里读盘。
 
-### 帧序不变量
+### 帧序与同步不变量
 
-`World::run` 每帧在 `renderSystem.render(...)` 之前调 `m_chunkManager->update(camera)` / `updateLighting()`（均纯 CPU）；`RenderSystem::render` 开头调用 `m_chunkRenderer.sync(chunkManager)` 完成 GPU 上传与 draw list 构建，然后才进入各绘制 pass。这是承重设计：`ChunkArena::patch` 用 `GL_MAP_UNSYNCHRONIZED_BIT`，假设 GPU 当前没在读被 patch 的 slot；sync 位于帧首（上一帧绘制已完成）故成立。**不要在任何绘制 pass 之间调 `ChunkRenderer::sync` / `ChunkManager::update`。**
+`World::run` 每帧在 `renderSystem.render(...)` 之前调 `m_chunkManager->update(camera)` / `updateLighting()`（均纯 CPU），并在此之前构建 DebugUI（ImGui）帧；`VkRenderSystem::render` 流程：等待当前帧槽 fence → `VkChunkRenderer::sync` 完成上传/剔除参数/draw list → 各 pass `beginFrame`/`prepareFrame` → 录制 `recordFrame`（G-Buffer → AO → 阴影 → 光照+快照 → 正向+深度快照 → TAA/拷贝到交换链 → 第一人称 → UI/ImGui → 拷贝 lastFrame → PRESENT）→ `vkQueueSubmit2`。**不要在任何绘制 pass 之间调 `VkChunkRenderer::sync` / `ChunkManager::update`。**
 
-### GL 状态约定（改了就要恢复）
+### Vulkan 同步 / 布局约定
 
-OpenGL 状态是全局的、跨 pass 持续的。**任何一个 pass / 渲染函数若改动了全局 GL 开关，完成后必须把它恢复回进入时的状态**，绝不把改动的状态泄漏给下一个 pass。这条覆盖但不限于：
-
-- `glEnable/glDisable(GL_DEPTH_TEST)`、`glDepthMask`、`glDepthFunc`
-- `glEnable/glDisable(GL_CULL_FACE)`、`glCullFace`
-- `glEnable/glDisable(GL_BLEND)`、`glBlendFunc`
-- `glColorMask`、`glPolygonMode`、`glViewport`、`glClearColor` 等
-
-**为什么必须严格执行**（一次真实事故）：全屏 quad pass（SSAO/AO 累积/TAA/阴影累积）画前会 `glDisable(GL_DEPTH_TEST)`，因为全屏四边形不需要深度。曾有一个新增的 `aoAccumulatePass` 关了深度测试**却没恢复**，状态泄漏到紧随其后的 `sunShineShadowMap`。而 **OpenGL 在深度测试关闭时不写深度缓冲**（`glDepthMask(GL_TRUE)` 单独不够，必须 `GL_DEPTH_TEST` 也开着才会写深度）——于是阴影深度图 `glClear` 成 1.0 后几何一个深度都没写进去，得到一张空深度图，PCSS 永远找不到 blocker，整个场景退化成「只有亮暗、没有阴影」。这个 bug 隔着两个 pass、表现在完全无关的阴影系统上，极难定位。
-
-**落地规则**：
-
-1. **配对**：每个 `glDisable(GL_DEPTH_TEST)` 结尾配 `glEnable(GL_DEPTH_TEST)`；blend / cull / depthmask 同理。粒子等内部改 `glDepthMask(GL_FALSE)` 的渲染器，返回前自行恢复 `GL_TRUE`。
-2. **生产者自保**：依赖某状态才能正确工作的 pass，**进入时显式设置**自己需要的状态，不假设上游留对了。典型：写深度的 pass（geometryPass / 阴影深度 pass）进入时显式 `glEnable(GL_DEPTH_TEST)` + `glDepthMask(GL_TRUE)` 再 `glClear(GL_DEPTH_BUFFER_BIT)`——否则上游漏掉的关闭状态会让深度 clear/write 静默失效。
-3. 这两条是「双保险」：配对让状态不泄漏，生产者自保让即便泄漏也不致命。新增任何 pass 都按此办。
+- 全部使用 **synchronization2**（`cmdImageBarrier` / `cmdBufferBarrier` / `cmdMemoryBarrier` / `vkQueueSubmit2`），禁止 legacy 屏障与 `VkRenderPass`（全 dynamic rendering）。
+- 每次 layout 转换写明 src/dst stage 与 access；颜色/深度附件写完转到下游需要的布局（采样前 SHADER_READ，测试快照留在 TRANSFER_SRC 并在下一帧写回前正确转换）。
+- 写深度的 dynamic rendering 显式设置 `loadOp/storeOp` 与深度附件 layout；全屏/UI/ImGui 等无深度 pass 不声明深度附件。
+- 双帧槽（`kFrameOverlap=2`）各持独立命令缓冲/fence/信号量/附件/UBO/SSBO/描述符；跨帧历史（AO/阴影/TAA）提交间通过信号量同步；CPU 更新共享缓冲（光照/arena/ImGui 纹理）前按需等待另一帧槽 fence。
+- Debug 构建开启 Validation Layer；错误经 `ValidationCollector` 收集到 `stats.validation_errors`，harness 自动断言 `no_validation_errors`（非空即门禁失败）。热路径禁止 `vkDeviceWaitIdle`（仅 resize/关闭/重建时允许）。
 
 ### 第三方库（`third_party/`）
 
@@ -320,11 +301,11 @@ OpenGL 状态是全局的、跨 pass 持续的。**任何一个 pass / 渲染函
 - `third_party/enet/enet.h` —— ENet（UDP 网络库，header-only，`iMc.cpp` 里 `#define ENET_IMPLEMENTATION`）
 - `third_party/lz4/` —— LZ4 压缩（网络 + 存档的方块数据压缩）
 - `third_party/entt/` —— EnTT ECS 库（header-only，粒子系统用，当前未启用）
-- `third_party/imgui/` —— Dear ImGui 即时模式 GUI 库（调试面板用，含 GLFW + OpenGL3 后端）
+- `third_party/imgui/` —— Dear ImGui 即时模式 GUI 库（调试面板用，含 GLFW + Vulkan 后端，`imconfig.h` 启用 `IMGUI_IMPL_VULKAN_USE_VOLK`）
 - `third_party/stb/` —— stb_image 纹理加载（`stb_image.h` + `stb_image_impl.cpp`）
 - `third_party/jsoncpp/` —— jsoncpp 0.5.0 源码（头文件保持外置在 `D:\library\libjson\include`）
 - `third_party/renderdoc/renderdoc_app.h` —— RenderDoc in-app API header（`RenderDocCapture` 用）
-- 后续 Vulkan 相关库（volk / VMA 等）约定放 `third_party/vulkan/`
+- Vulkan 相关库（volk / VMA / VkBootstrap / SPIRV-Reflect）位于 `third_party/vulkan/`
 
 ## 自动化测试与调试工具（`tools/harness/`）
 

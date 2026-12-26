@@ -2,6 +2,7 @@
 #include "../VkContext.h"
 #include "../util/VkUtils.h"
 #include "../util/VkDebugLabels.h"
+#include "../util/VkMotionEnergy.h"
 #include "../../../RuntimeConfig.h"
 
 #include <glm/glm.hpp>
@@ -49,6 +50,7 @@ bool VkAoPass::initialize(VkUploadManager* uploadManager, VkExtent2D extent, std
     m_temporal = !RuntimeConfig::get().disableTemporalEffects;
     m_temporalPrev = m_temporal;
     m_prevViewProj = glm::mat4(1.0f);
+    m_motionEnergy = 0.0f;
 
     do {
         if (!createShadersAndLayouts(err)) break;
@@ -210,6 +212,7 @@ void VkAoPass::shutdown() {
     m_temporal = true;
     m_temporalPrev = true;
     m_prevViewProj = glm::mat4(1.0f);
+    m_motionEnergy = 0.0f;
     m_initialized = false;
 }
 
@@ -649,15 +652,29 @@ void VkAoPass::beginFrame(uint32_t frameSlot, const glm::mat4& view,
     hu.invProjection = glm::inverse(geoProjection);
     hu.screenSize = glm::vec4((float)m_extent.width, (float)m_extent.height, 0.0f, 0.0f);
     hu.aoParams = glm::vec4(rc.aoRadius, rc.aoIntensity, rc.aoBias, 0.0f);
+    // 关闭时域时冻结蓝噪声帧号（恒 0），保证确定性截帧/无时域闪噪
     hu.intParams = glm::ivec4(rc.aoDirections, rc.aoSteps, kBlueNoiseSize,
-                              static_cast<int>(frameIndex));
+                              temporal ? static_cast<int>(frameIndex) : 0);
     writeUbo(s.hbaoUbo, &hu, sizeof(hu));
 
+    float instantMotion = 0.0f;
+    if (temporal && m_accumValid) {
+        instantMotion = estimateGlobalMotionPixels(
+            m_prevViewProj, unjitteredViewProj,
+            static_cast<float>(m_extent.width), static_cast<float>(m_extent.height));
+    }
+    if (!temporal) {
+        m_motionEnergy = 0.0f;
+    } else {
+        m_motionEnergy = std::max(instantMotion, m_motionEnergy * 0.50f);
+        if (m_motionEnergy < 0.02f) m_motionEnergy = 0.0f;
+    }
     AoAccumUniforms au{};
     au.invViewProj = glm::inverse(unjitteredViewProj);
     au.prevViewProj = m_prevViewProj;
     au.screenSize = glm::vec4((float)m_extent.width, (float)m_extent.height,
-                              (temporal && m_accumValid) ? (float)frameIndex : 0.0f, 0.0f);
+                              (temporal && m_accumValid) ? (float)frameIndex : 0.0f,
+                              m_motionEnergy);
     writeUbo(s.accumUbo, &au, sizeof(au));
 
     // 累积历史 / 模糊输入引用随 ping-pong 与开关变化，每帧重写本帧槽描述符

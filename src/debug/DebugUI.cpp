@@ -5,7 +5,7 @@
 #include <GLFW/glfw3.h>
 
 #include "imgui/imgui.h"
-#include "../render/gl/GLContext.h"
+#include "../render/vk/ui/VkImGuiBackend.h"
 
 #include "../item/HeldDisplayRegistry.h"
 #include "../item/ItemDefinition.h"
@@ -25,13 +25,17 @@ DebugUI::~DebugUI() {
 
 void DebugUI::init(GLFWwindow* window) {
     if (m_inited) return;
-    render::gl::debugUiBackendInit(window);
+    std::string err;
+    if (!render::vk::imguiBackendInit(window, &err)) {
+        std::cerr << "[DebugUI] ImGui Vulkan 后端初始化失败: " << err << std::endl;
+        return;
+    }
     m_inited = true;
 }
 
 void DebugUI::shutdown() {
     if (!m_inited) return;
-    render::gl::debugUiBackendShutdown();
+    render::vk::imguiBackendShutdown();
     m_inited  = false;
     m_visible = false;
 }
@@ -48,13 +52,17 @@ void DebugUI::toggle(GLFWwindow* window, bool cursorLockedWhenHidden) {
 
 void DebugUI::draw(const ItemDefinition* heldDef, int fbWidth, int fbHeight) {
     if (!m_inited || !m_visible) return;
+    (void)fbWidth;
+    (void)fbHeight;
 
-    render::gl::debugUiBackendNewFrame();
+    // 本帧先构建 ImGui 绘制数据，真正的命令录制由 VkRenderSystem::recordFrame
+    // 在 UI 之后完成（见 VkImGuiBackend.h）。
+    render::vk::imguiBackendNewFrame();
 
     buildPanels(heldDef);
     if (m_showDemo) ImGui::ShowDemoWindow(&m_showDemo);
 
-    render::gl::debugUiBackendRender(fbWidth, fbHeight);
+    render::vk::imguiBackendRender();
 }
 
 void DebugUI::buildPanels(const ItemDefinition* heldDef) {

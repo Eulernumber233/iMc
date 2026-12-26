@@ -145,3 +145,6 @@ namespace ImGui
     void MyFunction(const char* name, MyMatrix44* mtx);
 }
 */
+
+//---- iMc: use bundled volk function pointers (compatible with VK_NO_PROTOTYPES).
+#define IMGUI_IMPL_VULKAN_USE_VOLK

@@ -82,7 +82,7 @@ private:
     struct AoAccumUniforms {
         glm::mat4 invViewProj;
         glm::mat4 prevViewProj;
-        glm::vec4 screenSize;   // xy = 屏幕尺寸, z = frameIndex（0 = 无历史）
+        glm::vec4 screenSize;   // xy = 屏幕尺寸, z = frameIndex（0 = 无历史）, w = 全局运动能量(px)
     };
     static_assert(sizeof(AoAccumUniforms) == 144,
                   "AoAccumUniforms 布局须与 std140 着色器结构体一致");
@@ -153,6 +153,7 @@ private:
     bool m_temporal = true;
     bool m_temporalPrev = true;
     glm::mat4 m_prevViewProj{ 1.0f };
+    float m_motionEnergy = 0.0f;
 };
 
 } // namespace render::vk

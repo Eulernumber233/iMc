@@ -16,7 +16,7 @@ layout(location = 0) out vec4 FragColor;
 layout(std140, set = 0, binding = 0) uniform TaaUniforms {
     mat4 invViewProj;     // 当前帧未抖动 (proj*view) 的逆 → 屏幕+深度反算世界坐标
     mat4 prevViewProj;    // 上一帧未抖动 proj*view → 世界坐标投到上一帧屏幕
-    vec4 screenSize;      // xy = 屏幕尺寸, z = frameIndex（0 = 首帧/历史无效）
+    vec4 screenSize;      // xy = 屏幕尺寸, z = frameIndex（0 = 首帧/历史无效）, w = 全局相机运动能量(px)
 } u;
 
 layout(set = 1, binding = 0) uniform sampler2D currColor;   // 当前帧合成色（forward 之后）
@@ -93,15 +93,17 @@ void main() {
     }
 
     float d = texture(depthTex, vUV).r;
-    // 天空（深度=1）没有可靠的世界坐标重投影，直接用当前帧
-    if (d >= 1.0) {
+
+    // 1. motion vector：当前像素 → 世界坐标 → 上一帧屏幕 UV。
+    //    天空（深度=1）不早退：worldFromDepth 给出远平面点（距离≈far），旋转相机的
+    //    重投影仍然正确；且轮廓像素要参与历史累积，否则锯齿/轮廓会逐帧闪烁
+    //    （旧实现天空直接输出当前帧，几何-天空边界随抖动来回翻转）。
+    vec3 worldPos = worldFromDepth(vUV, min(d, 1.0));
+    vec4 prevClip = u.prevViewProj * vec4(worldPos, 1.0);
+    if (prevClip.w <= 1e-6) {
         FragColor = vec4(curr, 1.0);
         return;
     }
-
-    // 1. motion vector：当前像素 → 世界坐标 → 上一帧屏幕 UV
-    vec3 worldPos = worldFromDepth(vUV, d);
-    vec4 prevClip = u.prevViewProj * vec4(worldPos, 1.0);
     vec2 prevUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 
     // 上一帧不可见（越界）：无历史可用
@@ -110,27 +112,42 @@ void main() {
         return;
     }
 
+    // 屏幕空间运动量（像素/帧）：逐像素重投影位移 + 全局相机运动能量（后者在相机
+    // 刚停下时按帧衰减，用来快速冲掉残留拖影，避免低权重下残影停留半秒以上）
+    // 减去 0.25px 噪声底：静态时深度反算+重投影的浮点误差约 0.05~0.2px，
+    // 若不设阈值会抬高静止 alpha，导致 8 帧抖动周期在轮廓上出现可见闪烁。
+    float pixelMotion = max(length((prevUV - vUV) * screenSize.xy) - 0.25, 0.0);
+    float globalMotion = u.screenSize.w;
+
     // 用 Catmull-Rom 重采样历史（抵消累积模糊，保锐度），clamp 非负防负色反馈
     vec3 hist = max(sampleHistoryCatmullRom(history, prevUV, screenSize), vec3(0.0));
 
-    // 2. neighborhood clamp（YCoCg 空间）：3x3 邻域 AABB 框住历史色，抑制拖影
-    vec2 texel = 1.0 / screenSize;
-    vec3 cYCoCg = RGBToYCoCg(curr);
-    vec3 nmin = cYCoCg, nmax = cYCoCg;
-    for (int x = -1; x <= 1; ++x) {
-        for (int y = -1; y <= 1; ++y) {
-            if (x == 0 && y == 0) continue;
-            vec3 n = RGBToYCoCg(texture(currColor, vUV + vec2(x, y) * texel).rgb);
-            nmin = min(nmin, n);
-            nmax = max(nmax, n);
+    // 2. neighborhood clamp（YCoCg 空间）：3x3 邻域 AABB 框住历史色，抑制拖影/动态
+    //    物体残影（相机静止时同样生效）。框外扩一点余量（0.02 + 5% 范围）：
+    //    高对比轮廓（几何 vs 天空，当前抖动相位下 3x3 邻域可能全黑）历史里合法的
+    //    亚像素覆盖率不会被全部钳成 0，8 帧 Halton 抖动序列的轮廓闪烁幅度显著降低。
+    {
+        vec2 texel = 1.0 / screenSize;
+        vec3 cYCoCg = RGBToYCoCg(curr);
+        vec3 nmin = cYCoCg, nmax = cYCoCg;
+        for (int x = -1; x <= 1; ++x) {
+            for (int y = -1; y <= 1; ++y) {
+                if (x == 0 && y == 0) continue;
+                vec3 n = RGBToYCoCg(texture(currColor, vUV + vec2(x, y) * texel).rgb);
+                nmin = min(nmin, n);
+                nmax = max(nmax, n);
+            }
         }
+        vec3 margin = vec3(0.02) + (nmax - nmin) * 0.05;
+        vec3 hYCoCg = clamp(RGBToYCoCg(hist), nmin - margin, nmax + margin);
+        hist = YCoCgToRGB(hYCoCg);
     }
-    vec3 hYCoCg = clamp(RGBToYCoCg(hist), nmin, nmax);
-    hist = YCoCgToRGB(hYCoCg);
 
-    // 3. 可变混合权重（当前帧权重 alpha）：静止多攒历史，快速移动减少拖影
-    float motionPixels = length((prevUV - vUV) * screenSize);
-    float alpha = mix(0.05, 0.4, clamp(motionPixels / 20.0, 0.0, 1.0));
+    // 3. 可变混合权重（当前帧权重 alpha）：静止时低权重多帧累积（抗锯齿+降噪）；
+    //    一旦有屏幕空间运动迅速提高当前帧权重。旧权重（0.05~0.4）在相机持续平移时
+    //    历史累积 >90%，每帧重采样/重投影误差不断累积，画面会 progressively 变糊
+    //    （实测 3~30px/帧 时高频锐度掉 60%+）。
+    float alpha = clamp(0.03 + (pixelMotion + globalMotion) * 0.35, 0.03, 0.9);
     vec3 result = mix(hist, curr, alpha);
 
     FragColor = vec4(result, 1.0);

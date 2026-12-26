@@ -5,6 +5,7 @@
 #include "util/VkValidationCollector.h"
 #include "util/VkProjection.h"
 #include "objects/VkTextureMgr.h"
+#include "ui/VkImGuiBackend.h"
 #include "../../RuntimeConfig.h"
 #include "../../Camera.h"
 #include "../../debug/Profiler.h"
@@ -306,6 +307,11 @@ bool VkRenderSystem::initialize(GLFWwindow* window, std::string* err) {
             break;
         }
 
+        // UI 渲染器（Step 9）：准星 / hotbar / 背包 / 数字 / 物品图标
+        if (!m_uiRenderer.initialize(&m_uploadManager, m_swapchain.format(), err)) break;
+        // 把交换链格式/图像数告知 ImGui Vulkan 后端（DebugUI::init 随后使用）
+        imguiBackendSetSwapchainInfo(m_swapchain.format(), m_swapchain.imageCount());
+
         if (!createPipelines(err)) break;
 
         // 真实区块渲染器（Step 3）：方块纹理数组来自持久上下文的 VkTextureMgr
@@ -343,6 +349,7 @@ void VkRenderSystem::shutdown() {
         vkDeviceWaitIdle(device());
     }
     destroyPipelines();
+    m_uiRenderer.shutdown();
     m_forwardRenderer.shutdown();
 #if IMC_SHADOW_VSM && IMC_TEST_HARNESS
     m_testLights.reset();
@@ -553,6 +560,31 @@ bool VkRenderSystem::createGBufferTargets(std::string* err) {
     }
     setObjectName(device(), VK_OBJECT_TYPE_IMAGE, (uint64_t)m_lastFrame.image(), "LastFrameCopy");
     m_lastFrameHasData = false;
+
+    // 延迟光照结果快照（每帧槽，RGBA16F；供 capturePassToPPM("lighting") 读回）
+    for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
+        if (!m_lightingSnapshot[slot].create(
+                VkTaaPass::kCompositeFormat, extent,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, 0, VK_IMAGE_LAYOUT_UNDEFINED, false, err)) {
+            destroyGBufferTargets();
+            return false;
+        }
+        setObjectName(device(), VK_OBJECT_TYPE_IMAGE,
+                      (uint64_t)m_lightingSnapshot[slot].image(), "LightingSnapshot");
+        m_lightingSnapshotValid[slot] = false;
+
+        if (!m_depthSnapshot[slot].create(
+                kGBufferDepthFormat, extent,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1, 0, VK_IMAGE_LAYOUT_UNDEFINED, false, err)) {
+            destroyGBufferTargets();
+            return false;
+        }
+        setObjectName(device(), VK_OBJECT_TYPE_IMAGE,
+                      (uint64_t)m_depthSnapshot[slot].image(), "DepthSnapshot");
+        m_depthSnapshotValid[slot] = false;
+    }
     return true;
 }
 
@@ -561,6 +593,10 @@ void VkRenderSystem::destroyGBufferTargets() {
         GBufferTargets& gb = m_gBuffer[slot];
         for (uint32_t c = 0; c < kGBufferColorCount; ++c) gb.color[c].destroy();
         gb.depth.destroy();
+        m_lightingSnapshot[slot].destroy();
+        m_lightingSnapshotValid[slot] = false;
+        m_depthSnapshot[slot].destroy();
+        m_depthSnapshotValid[slot] = false;
     }
     m_lastFrame.destroy();
     m_lastFrameHasData = false;
@@ -881,6 +917,10 @@ bool VkRenderSystem::recreateSwapchain(std::string* err) {
         if (!m_forwardRenderer.resize(m_swapchain.extent(), m_swapchain.format(), err))
             return false;
     }
+    if (m_uiRenderer.isInitialized()) {
+        if (!m_uiRenderer.resize(m_swapchain.format(), err)) return false;
+    }
+    imguiBackendSetSwapchainInfo(m_swapchain.format(), m_swapchain.imageCount());
     if (!updateLightingDescriptorSets(err)) return false;
 
     m_screenWidth = static_cast<int>(m_swapchain.extent().width);
@@ -1087,6 +1127,58 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
 
     vkCmdEndRendering(cmd);
     cmdEndLabel(cmd);
+
+#if IMC_TEST_HARNESS
+    // 6.1) 延迟光照结果快照（Step 10）：在正向 pass 叠加之前拷贝 composite，
+    //      供测试台 capturePassToPPM("lighting") 读回（与 GL lightingFBO 语义一致）
+    {
+        const VkImage composite = m_taaPass.compositeImage(frameSlot);
+        GpuImage& snap = m_lightingSnapshot[frameSlot];
+        const bool snapHasData = m_lightingSnapshotValid[frameSlot];
+        const VkImageLayout oldSnapLayout = snapHasData
+            ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+        const VkPipelineStageFlags2 snapSrcStage = snapHasData
+            ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_NONE;
+        const VkAccessFlags2 snapSrcAccess = snapHasData
+            ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_NONE;
+
+        cmdImageBarrier(cmd, composite, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        cmdImageBarrier(cmd, snap.image(), VK_IMAGE_ASPECT_COLOR_BIT,
+                        oldSnapLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        snapSrcStage, snapSrcAccess,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+        VkImageCopy region{};
+        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.srcSubresource.mipLevel = 0;
+        region.srcSubresource.baseArrayLayer = 0;
+        region.srcSubresource.layerCount = 1;
+        region.dstSubresource = region.srcSubresource;
+        region.extent = { extent.width, extent.height, 1 };
+        vkCmdCopyImage(cmd, composite, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       snap.image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+        // 快照留在 TRANSFER_SRC_OPTIMAL（测试读回假定此布局）；composite 恢复颜色附件
+        cmdImageBarrier(cmd, snap.image(), VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        cmdImageBarrier(cmd, composite, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        m_lightingSnapshotValid[frameSlot] = true;
+    }
+#endif
     gpuStamp(6);
 
     // 6.2) 正向 pass（Step 8）：模型 / 物品 / 掉落物 / 测试灯光 / 描边，
@@ -1141,6 +1233,57 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
                     VK_ACCESS_2_SHADER_READ_BIT);
     cmdEndLabel(cmd);
 
+#if IMC_TEST_HARNESS
+    // 6.3) 场景深度快照（Step 10）：正向 pass 结束后、第一人称 pass 清深度之前拷贝，
+    //      供 capturePassToPPM("depth") 读回 G-Buffer 场景深度（不含手部）
+    {
+        GpuImage& snap = m_depthSnapshot[frameSlot];
+        const bool snapHasData = m_depthSnapshotValid[frameSlot];
+        const VkImageLayout oldSnapLayout = snapHasData
+            ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+        const VkPipelineStageFlags2 snapSrcStage = snapHasData
+            ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_NONE;
+        const VkAccessFlags2 snapSrcAccess = snapHasData
+            ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_NONE;
+
+        cmdImageBarrier(cmd, gb.depth.image(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        cmdImageBarrier(cmd, snap.image(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                        oldSnapLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        snapSrcStage, snapSrcAccess,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+        VkImageCopy region{};
+        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        region.srcSubresource.mipLevel = 0;
+        region.srcSubresource.baseArrayLayer = 0;
+        region.srcSubresource.layerCount = 1;
+        region.dstSubresource = region.srcSubresource;
+        region.extent = { extent.width, extent.height, 1 };
+        vkCmdCopyImage(cmd, gb.depth.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       snap.image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+        cmdImageBarrier(cmd, snap.image(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        m_depthSnapshotValid[frameSlot] = true;
+        cmdImageBarrier(cmd, gb.depth.image(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT);
+    }
+
+#endif
     // 6.5) TAA resolve + 最终拷贝到交换链（Step 7）：
     //      composite →（TAA 历史 ping-pong）→ 交换链图像（COLOR_ATTACHMENT_OPTIMAL）
     cmdBeginLabel(cmd, "TaaResolveAndCopy", kLightingLabelColor);
@@ -1192,9 +1335,39 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
     }
     cmdEndLabel(cmd);
 
+    // 6.9) UI（准星/hotbar/背包/数字/图标）+ ImGui 调试面板（Step 9）：
+    //      画到交换链图像（load 保留已渲染画面），深度测试关闭，不参与 TAA
+    static const float kUiLabelColor[4] = { 0.9f, 0.9f, 0.65f, 1.0f };
+    cmdBeginLabel(cmd, "UiPass", kUiLabelColor);
+    {
+        VkRenderingAttachmentInfo uiColor{};
+        uiColor.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        uiColor.imageView = m_swapchain.imageView(imageIndex);
+        uiColor.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        uiColor.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        uiColor.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+        VkRenderingInfo uiInfo{};
+        uiInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        uiInfo.renderArea.offset = { 0, 0 };
+        uiInfo.renderArea.extent = extent;
+        uiInfo.layerCount = 1;
+        uiInfo.colorAttachmentCount = 1;
+        uiInfo.pColorAttachments = &uiColor;
+
+        vkCmdBeginRendering(cmd, &uiInfo);
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        m_uiRenderer.record(cmd, m_uiManager, m_screenWidth, m_screenHeight, frameSlot);
+        imguiBackendRecord(cmd, extent);
+        vkCmdEndRendering(cmd);
+    }
+    cmdEndLabel(cmd);
+
     // 7) 把最终画面拷到 m_lastFrame（供测试台 capturePassToPPM("final") 读回），再转 PRESENT
     cmdColorAttachmentToTransferSrc(cmd, swapImage);
 
+#if IMC_TEST_HARNESS
     if (m_lastFrame.valid()) {
         const VkImageLayout oldLayout = m_lastFrameHasData
             ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1225,6 +1398,7 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
         m_lastFrameHasData = true;
     }
 
+#endif
     cmdTransferSrcToPresent(cmd, swapImage);
     gpuStamp(7);
 }
@@ -1244,6 +1418,9 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     if (!m_initialized) return;
     PROFILE_SCOPE("VkRenderSystem::render");
     m_pendingPresent = false;
+
+    // UI 数据层更新（按钮悬停态等；与 GL renderUI 内的 update 对应）
+    m_uiManager.update(deltaTime);
 
     moveDirLight(deltaTime);
 
@@ -1306,8 +1483,7 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
     const float aspect = static_cast<float>(m_swapchain.extent().width) /
                          static_cast<float>(m_swapchain.extent().height);
     const float fovDeg = camera ? camera->GetFOV() : 45.0f;
-    const glm::mat4 vulkanProj =
-        perspectiveVulkan(glm::radians(fovDeg), aspect, 0.1f, 1000.0f);
+    const glm::mat4 vulkanProj = perspectiveVulkan(glm::radians(fovDeg), aspect, 0.1f, 1000.0f);
 
     // ---- TAA：投影矩阵亚像素抖动（Step 7，与 GL haltonJitterNDC 一致）----
     // geoProj 用于所有写入 G-Buffer 深度的几何与依赖该深度的重建（AO / 阴影可见度 /
@@ -1519,10 +1695,52 @@ void VkRenderSystem::render(ChunkManager& chunkManager,
 #endif
         m_forwardRenderer.prepareFrame(fctx);
 
+        // ---- CSM 静态帧跳过：相机视图/投影、太阳、区块几何、动态 caster 姿态都未变时，
+        //      级联光空间矩阵与 caster 位置完全确定不变，阴影深度图可复用（省 4 级联重绘）。
+        {
+            const bool vsmMode = rc.shadowMode == 1 && m_vsm.isInitialized();
+            std::vector<uint8_t> sig;
+            if (!vsmMode) {
+                auto append = [&sig](const void* data, size_t bytes) {
+                    const uint8_t* p = static_cast<const uint8_t*>(data);
+                    sig.insert(sig.end(), p, p + bytes);
+                };
+                append(&view, sizeof(view));
+                append(&vulkanProj, sizeof(vulkanProj));
+                append(&m_lightDirection, sizeof(m_lightDirection));
+                append(&m_sunIntensity, sizeof(m_sunIntensity));
+                const int cc = rc.csmCascadeCount;
+                const float smd = rc.shadowMaxDistance;
+                const float lam = rc.csmSplitLambda;
+                append(&cc, sizeof(cc));
+                append(&smd, sizeof(smd));
+                append(&lam, sizeof(lam));
+                const uint64_t geoGen = m_chunkRenderer.geometryGeneration();
+                const uint64_t casterSig = m_forwardRenderer.getShadowCasterSignature();
+                append(&geoGen, sizeof(geoGen));
+                append(&casterSig, sizeof(casterSig));
+                const bool unchanged = m_lastCsmSigValid && (sig == m_lastCsmSig);
+                m_shadowPass.setStaticCsmDepthSkip(unchanged);
+                if (!unchanged) {
+                    m_lastCsmSig = std::move(sig);
+                    m_lastCsmSigValid = true;
+                }
+            } else {
+                m_lastCsmSigValid = false;
+            }
+        }
+
         // VSM（shadow_mode == 1）：每帧 CPU 页管理 + 写本帧槽缓冲/描述符
         const bool vsmActive = rc.shadowMode == 1 && m_vsm.isInitialized();
         m_vsmActiveThisFrame = vsmActive;
         if (vsmActive) {
+#if IMC_SHADOW_VSM && IMC_TEST_HARNESS
+            // 面板「Rebuild VSM」→ 本帧重建页池/页表（与 GL 一致）
+            if (m_shadowDebugCtx.vsmRebuildRequested) {
+                m_vsm.markDirty();
+                m_shadowDebugCtx.vsmRebuildRequested = false;
+            }
+#endif
             // 玩家/远程玩家模型作为动态 caster（每帧 AABB 标脏其覆盖页）
             std::vector<glm::vec3> mins, maxs;
             m_forwardRenderer.getShadowCasterBounds(mins, maxs);
@@ -1994,6 +2212,304 @@ bool VkRenderSystem::readbackR8ToPPM(VkImage image, VkExtent2D extent, const std
     return true;
 }
 
+// RGBA16F 多通道读回（G-Buffer position/normal、光照快照等）：half→float，
+// clamp 后按 GL readTextureToPPM 的 float 分支做 pow(v, 1/2.2) gamma 编码，
+// 输出 RGB 通道到 PPM。oldLayout 为读取前的实际布局，读后恢复 restoreLayout。
+bool VkRenderSystem::readbackRGBA16FToPPM(VkImage image, VkExtent2D extent,
+                                          VkImageLayout oldLayout, VkImageLayout restoreLayout,
+                                          const std::string& path, std::string* err) {
+    if (!m_uploadManager.isInitialized()) {
+        setError(err, "上传管理器未初始化");
+        return false;
+    }
+    const VkDeviceSize bytes =
+        static_cast<VkDeviceSize>(extent.width) * extent.height * 8;
+    GpuBuffer buffer;
+    if (!buffer.create(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, err,
+                       VMA_MEMORY_USAGE_AUTO,
+                       VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, true)) {
+        return false;
+    }
+
+    const bool copied = m_uploadManager.immediateSubmit([&](VkCommandBuffer cmd) {
+        VkPipelineStageFlags2 srcStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkAccessFlags2 srcAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        if (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            srcStage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            srcAccess = VK_ACCESS_2_SHADER_READ_BIT;
+        } else if (oldLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            srcStage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            srcAccess = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+        }
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        oldLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        srcStage, srcAccess,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+
+        VkBufferImageCopy region{};
+        region.bufferOffset = 0;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.mipLevel = 0;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = { 0, 0, 0 };
+        region.imageExtent = { extent.width, extent.height, 1 };
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               buffer.buffer(), 1, &region);
+
+        cmdBufferBarrier(cmd, buffer.buffer(), 0, VK_WHOLE_SIZE,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+
+        VkPipelineStageFlags2 dstStage =
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        VkAccessFlags2 dstAccess = VK_ACCESS_2_SHADER_READ_BIT;
+        if (restoreLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            dstStage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            dstAccess = VK_ACCESS_2_TRANSFER_READ_BIT;
+        }
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, restoreLayout,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        dstStage, dstAccess);
+    }, err);
+
+    if (!copied) {
+        buffer.destroy();
+        return false;
+    }
+    buffer.invalidate(0, VK_WHOLE_SIZE);
+    const uint16_t* src = static_cast<const uint16_t*>(buffer.mapped());
+
+    std::filesystem::path outPath(path);
+    std::error_code ec;
+    if (outPath.has_parent_path()) {
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        setError(err, "无法写入截图文件: " + path);
+        buffer.destroy();
+        return false;
+    }
+    char header[64];
+    const int headerLen = std::snprintf(header, sizeof(header), "P6\n%u %u\n255\n",
+                                        extent.width, extent.height);
+    ofs.write(header, headerLen);
+
+    std::vector<uint8_t> row(static_cast<size_t>(extent.width) * 3);
+    auto to8 = [](float v) -> uint8_t {
+        v = glm::clamp(v, 0.0f, 1.0f);
+        v = std::pow(v, 1.0f / 2.2f);
+        return static_cast<uint8_t>(v * 255.0f + 0.5f);
+    };
+    for (uint32_t y = 0; y < extent.height; ++y) {
+        const uint16_t* px = src + static_cast<size_t>(y) * extent.width * 4;
+        for (uint32_t x = 0; x < extent.width; ++x) {
+            row[x * 3 + 0] = to8(halfToFloat(px[x * 4 + 0]));
+            row[x * 3 + 1] = to8(halfToFloat(px[x * 4 + 1]));
+            row[x * 3 + 2] = to8(halfToFloat(px[x * 4 + 2]));
+        }
+        ofs.write(reinterpret_cast<const char*>(row.data()),
+                  static_cast<std::streamsize>(row.size()));
+    }
+    buffer.destroy();
+    if (!ofs.good()) {
+        setError(err, "写入截图文件失败: " + path);
+        return false;
+    }
+    return true;
+}
+
+// RGBA8 多通道读回（G-Buffer albedo/properties）：与 GL 非浮点分支一致，
+// 直接输出原始 0..255 字节（不做 gamma）。
+bool VkRenderSystem::readbackRGBA8ToPPM(VkImage image, VkExtent2D extent,
+                                        VkImageLayout oldLayout, VkImageLayout restoreLayout,
+                                        const std::string& path, std::string* err) {
+    if (!m_uploadManager.isInitialized()) {
+        setError(err, "上传管理器未初始化");
+        return false;
+    }
+    const VkDeviceSize bytes =
+        static_cast<VkDeviceSize>(extent.width) * extent.height * 4;
+    GpuBuffer buffer;
+    if (!buffer.create(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, err,
+                       VMA_MEMORY_USAGE_AUTO,
+                       VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, true)) {
+        return false;
+    }
+
+    const bool copied = m_uploadManager.immediateSubmit([&](VkCommandBuffer cmd) {
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        oldLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+
+        VkBufferImageCopy region{};
+        region.bufferOffset = 0;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.mipLevel = 0;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = { 0, 0, 0 };
+        region.imageExtent = { extent.width, extent.height, 1 };
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               buffer.buffer(), 1, &region);
+
+        cmdBufferBarrier(cmd, buffer.buffer(), 0, VK_WHOLE_SIZE,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, restoreLayout,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT);
+    }, err);
+
+    if (!copied) {
+        buffer.destroy();
+        return false;
+    }
+    buffer.invalidate(0, VK_WHOLE_SIZE);
+    const uint8_t* src = static_cast<const uint8_t*>(buffer.mapped());
+
+    std::filesystem::path outPath(path);
+    std::error_code ec;
+    if (outPath.has_parent_path()) {
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        setError(err, "无法写入截图文件: " + path);
+        buffer.destroy();
+        return false;
+    }
+    char header[64];
+    const int headerLen = std::snprintf(header, sizeof(header), "P6\n%u %u\n255\n",
+                                        extent.width, extent.height);
+    ofs.write(header, headerLen);
+
+    std::vector<uint8_t> row(static_cast<size_t>(extent.width) * 3);
+    for (uint32_t y = 0; y < extent.height; ++y) {
+        const uint8_t* px = src + static_cast<size_t>(y) * extent.width * 4;
+        for (uint32_t x = 0; x < extent.width; ++x) {
+            row[x * 3 + 0] = px[x * 4 + 0];
+            row[x * 3 + 1] = px[x * 4 + 1];
+            row[x * 3 + 2] = px[x * 4 + 2];
+        }
+        ofs.write(reinterpret_cast<const char*>(row.data()),
+                  static_cast<std::streamsize>(row.size()));
+    }
+    buffer.destroy();
+    if (!ofs.good()) {
+        setError(err, "写入截图文件失败: " + path);
+        return false;
+    }
+    return true;
+}
+
+// D32 深度读回（场景深度快照）：按 GL readTextureToPPM 的 depth 分支转换（近亮远暗，
+// v = 255 * pow(1 - d, 0.25)）。快照固定处于 TRANSFER_SRC_OPTIMAL 布局。
+bool VkRenderSystem::readbackDepthToPPM(VkImage image, VkExtent2D extent,
+                                        const std::string& path, std::string* err) {
+    if (!m_uploadManager.isInitialized()) {
+        setError(err, "上传管理器未初始化");
+        return false;
+    }
+    const VkDeviceSize bytes =
+        static_cast<VkDeviceSize>(extent.width) * extent.height * 4;
+    GpuBuffer buffer;
+    if (!buffer.create(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, err,
+                       VMA_MEMORY_USAGE_AUTO,
+                       VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, true)) {
+        return false;
+    }
+
+    const bool copied = m_uploadManager.immediateSubmit([&](VkCommandBuffer cmd) {
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_DEPTH_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+
+        VkBufferImageCopy region{};
+        region.bufferOffset = 0;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        region.imageSubresource.mipLevel = 0;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = { 0, 0, 0 };
+        region.imageExtent = { extent.width, extent.height, 1 };
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               buffer.buffer(), 1, &region);
+
+        cmdBufferBarrier(cmd, buffer.buffer(), 0, VK_WHOLE_SIZE,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+
+        cmdImageBarrier(cmd, image, VK_IMAGE_ASPECT_DEPTH_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    }, err);
+
+    if (!copied) {
+        buffer.destroy();
+        return false;
+    }
+    buffer.invalidate(0, VK_WHOLE_SIZE);
+    const float* src = static_cast<const float*>(buffer.mapped());
+
+    std::filesystem::path outPath(path);
+    std::error_code ec;
+    if (outPath.has_parent_path()) {
+        std::filesystem::create_directories(outPath.parent_path(), ec);
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    if (!ofs) {
+        setError(err, "无法写入截图文件: " + path);
+        buffer.destroy();
+        return false;
+    }
+    char header[64];
+    const int headerLen = std::snprintf(header, sizeof(header), "P6\n%u %u\n255\n",
+                                        extent.width, extent.height);
+    ofs.write(header, headerLen);
+
+    std::vector<uint8_t> row(static_cast<size_t>(extent.width) * 3);
+    for (uint32_t y = 0; y < extent.height; ++y) {
+        const float* px = src + static_cast<size_t>(y) * extent.width;
+        for (uint32_t x = 0; x < extent.width; ++x) {
+            const float d = glm::clamp(px[x], 0.0f, 1.0f);
+            const uint8_t v = static_cast<uint8_t>(255.0f * std::pow(1.0f - d, 0.25f));
+            row[x * 3 + 0] = v;
+            row[x * 3 + 1] = v;
+            row[x * 3 + 2] = v;
+        }
+        ofs.write(reinterpret_cast<const char*>(row.data()),
+                  static_cast<std::streamsize>(row.size()));
+    }
+    buffer.destroy();
+    if (!ofs.good()) {
+        setError(err, "写入截图文件失败: " + path);
+        return false;
+    }
+    return true;
+}
+
 #if IMC_TEST_HARNESS
 bool VkRenderSystem::capturePassToPPM(const std::string& pass, const std::string& path,
                                       std::string* err) {
@@ -2029,8 +2545,57 @@ bool VkRenderSystem::capturePassToPPM(const std::string& pass, const std::string
         }
         return readbackR8ToPPM(vis.image(), m_swapchain.extent(), path, err);
     }
-    setError(err, "Vulkan 后端尚未实现该 pass 的读回: " + pass +
-                      "（当前支持 final / ao / shadowvis；其余 pass 在 Step 7-10 补齐）");
+    if (pass == "lighting") {
+        if (!m_hasRenderedFrame || !m_lightingSnapshot[m_lastRenderedSlot].valid() ||
+            !m_lightingSnapshotValid[m_lastRenderedSlot]) {
+            setError(err, "Vulkan 尚无光照快照可读回 lighting");
+            return false;
+        }
+        GpuImage& snap = m_lightingSnapshot[m_lastRenderedSlot];
+        return readbackRGBA16FToPPM(snap.image(), m_swapchain.extent(),
+                                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, path, err);
+    }
+    if (pass == "position" || pass == "normal") {
+        if (!m_hasRenderedFrame) {
+            setError(err, "Vulkan 尚无已渲染帧可读回 G-Buffer");
+            return false;
+        }
+        const uint32_t idx = (pass == "position") ? 0u : 1u;
+        GpuImage& img = m_gBuffer[m_lastRenderedSlot].color[idx];
+        if (!img.valid()) {
+            setError(err, "Vulkan G-Buffer 目标不可用");
+            return false;
+        }
+        return readbackRGBA16FToPPM(img.image(), m_swapchain.extent(),
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, path, err);
+    }
+    if (pass == "albedo" || pass == "properties") {
+        if (!m_hasRenderedFrame) {
+            setError(err, "Vulkan 尚无已渲染帧可读回 G-Buffer");
+            return false;
+        }
+        const uint32_t idx = (pass == "albedo") ? 2u : 3u;
+        GpuImage& img = m_gBuffer[m_lastRenderedSlot].color[idx];
+        if (!img.valid()) {
+            setError(err, "Vulkan G-Buffer 目标不可用");
+            return false;
+        }
+        return readbackRGBA8ToPPM(img.image(), m_swapchain.extent(),
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, path, err);
+    }
+    if (pass == "depth") {
+        if (!m_hasRenderedFrame || !m_depthSnapshot[m_lastRenderedSlot].valid() ||
+            !m_depthSnapshotValid[m_lastRenderedSlot]) {
+            setError(err, "Vulkan 尚无场景深度快照可读回 depth");
+            return false;
+        }
+        GpuImage& depth = m_depthSnapshot[m_lastRenderedSlot];
+        return readbackDepthToPPM(depth.image(), m_swapchain.extent(), path, err);
+    }
+    setError(err, "Vulkan 后端不支持的 pass 读回: " + pass);
     return false;
 }
 #endif

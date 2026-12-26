@@ -193,8 +193,10 @@ const std::vector<std::string> faces
 };
 
 
-const unsigned int SCR_WIDTH = 1200;
-const unsigned int SCR_HEIGHT = 900;
+// 运行时窗口/渲染分辨率（启动时由 VkApp::createGameWindow 按配置/显示器设置，
+// 并随 framebuffer resize 更新；全工程 UI/鼠标/相机宽高比统一读取这两个变量）。
+inline unsigned int SCR_WIDTH = 1200;
+inline unsigned int SCR_HEIGHT = 900;
 
 const unsigned int SHADOW_WIDTH = 4096;
 const unsigned int SHADOW_HEIGHT = 4096;

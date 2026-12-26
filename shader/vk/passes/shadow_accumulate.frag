@@ -10,7 +10,7 @@ layout(location = 0) out float FragColor;
 layout(std140, set = 0, binding = 0) uniform ShadowAccumUniforms {
     mat4 invViewProj;
     mat4 prevViewProj;
-    vec4 screenSize;    // xy = 屏幕尺寸, z = frameIndex（0 = 无历史）
+    vec4 screenSize;    // xy = 屏幕尺寸, z = frameIndex（0 = 无历史）, w = 全局相机运动能量(px)
 } u;
 
 layout(set = 1, binding = 0) uniform sampler2D shadowVisCurr;
@@ -30,10 +30,12 @@ void main() {
     if (frameIndex == 0) { FragColor = curr; return; }
 
     float d = texture(depthTex, vUV).r;
-    if (d >= 1.0) { FragColor = curr; return; }   // 天空，无历史
+    // 天空可见度恒定 1，不参与历史混合
+    if (d >= 1.0) { FragColor = curr; return; }
 
     vec3 worldPos = worldFromDepth(vUV, d);
     vec4 prevClip = u.prevViewProj * vec4(worldPos, 1.0);
+    if (prevClip.w <= 1e-6) { FragColor = curr; return; }
     vec2 prevUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 
     if (any(lessThan(prevUV, vec2(0.0))) || any(greaterThan(prevUV, vec2(1.0)))) {
@@ -42,21 +44,24 @@ void main() {
 
     float hist = texture(shadowVisHist, prevUV).r;
 
-    // 邻域 clamp：用当前帧 3x3 邻域 min/max 框住历史
+    // 邻域 clamp（跳过天空邻居，避免 nmax=1 保留未受光的旧历史 → 轮廓亮边）
     vec2 texel = 1.0 / u.screenSize.xy;
     float nmin = curr, nmax = curr;
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
             if (x == 0 && y == 0) continue;
-            float n = texture(shadowVisCurr, vUV + vec2(x, y) * texel).r;
+            vec2 nuv = vUV + vec2(x, y) * texel;
+            if (texture(depthTex, nuv).r >= 1.0) continue;
+            float n = texture(shadowVisCurr, nuv).r;
             nmin = min(nmin, n);
             nmax = max(nmax, n);
         }
     }
     hist = clamp(hist, nmin, nmax);
 
-    float motionPixels = length((prevUV - vUV) * u.screenSize.xy);
-    float alpha = mix(0.1, 0.5, clamp(motionPixels / 20.0, 0.0, 1.0));
+    float pixelMotion = max(length((prevUV - vUV) * u.screenSize.xy) - 0.25, 0.0);
+    float motion = pixelMotion + u.screenSize.w;
+    float alpha = clamp(0.08 + motion * 0.28, 0.08, 0.85);
 
     FragColor = mix(hist, curr, alpha);
 }

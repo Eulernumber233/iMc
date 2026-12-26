@@ -138,6 +138,9 @@ private:
         std::vector<uint32_t> dirty;
         std::vector<PageRange> ranges;
         std::vector<std::vector<uint32_t>> buckets;
+        // 静态 caster 分桶缓存有效位：几何/光照变化才失效（动态 caster 帧只需复用现有桶）；
+        // 避免移动时每帧对全部 caster 重新分桶。
+        std::vector<uint8_t> bucketValid;
         bool tableDirty = true;
 
         Stats stats;
@@ -193,6 +196,14 @@ private:
 
         uint32_t uploadedTableVersion = 0;
         bool markPending = false;
+        // 描述符缓存：仅在绑定的 buffer/view 句柄变化时重写（旧实现每帧 5 次 vkUpdateDescriptorSets）
+        bool descCacheValid = false;
+        VkBuffer dMarkUbo = VK_NULL_HANDLE, dVisUbo = VK_NULL_HANDLE;
+        VkBuffer dPageTable = VK_NULL_HANDLE, dRequest = VK_NULL_HANDLE;
+        VkBuffer dIndirect = VK_NULL_HANDLE, dBases = VK_NULL_HANDLE;
+        VkBuffer dQuadTable = VK_NULL_HANDLE;
+        VkDeviceSize dBasesSize = 0;
+        VkImageView dDepth = VK_NULL_HANDLE, dNormal = VK_NULL_HANDLE, dPool = VK_NULL_HANDLE;
         int markBasePageX[kMaxLevels] = {};
         int markBasePageY[kMaxLevels] = {};
     };
@@ -325,6 +336,7 @@ private:
     // 静态帧早退状态
     glm::vec3 m_lastCamPos{ 1e30f };
     glm::vec3 m_lastLightDir{ 0.0f };
+    glm::mat4 m_lastView{ 1.0f };   // 上帧相机视图矩阵（静态早退需同时比较朝向）
     bool m_staticFrameValid = false;
     int  m_staticSkipFrames = 0;
 

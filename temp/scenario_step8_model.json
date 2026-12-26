@@ -1,0 +1,27 @@
+{
+  "name": "step8_model_check",
+  "description": "Step 8 模型/掉落物/VSM动态caster 检查。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.third_person", "enabled": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"cmd": "camera.set", "offset": [0.0, 8.0, 10.0], "look_at_player": true, "spectator": true},
+    {"cmd": "dropped.spawn", "item": "stone", "count": 5, "pos": [0.5, 47.5, 2.0]},
+    {"cmd": "dropped.spawn", "item": "stick", "count": 3, "pos": [1.5, 47.5, 2.0]},
+    {"cmd": "dropped.spawn", "item": "spyglass", "count": 1, "pos": [2.5, 47.5, 2.0]},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 1.0},
+    {"cmd": "config.set", "key": "shadow_mode", "value": 0},
+    {"cmd": "wait", "frames": 60},
+    {"screenshot": {"name": "model_csm", "passes": ["final", "shadowvis"]}},
+    {"cmd": "config.set", "key": "shadow_mode", "value": 1},
+    {"cmd": "wait", "frames": 120},
+    {"sleep": 0.5},
+    {"stats": {"name": "vsm_dyn"}},
+    {"vsm.dump": "vsm_dyn.json"},
+    {"screenshot": {"name": "model_vsm", "passes": ["final", "shadowvis"]}},
+    {"assert": {"not_black": true, "no_gl_errors": true, "vsm_overflow_max": 32}}
+  ]
+}

@@ -15,6 +15,7 @@
 #include <climits>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 class Camera;
@@ -93,6 +94,9 @@ public:
 
     // 录制 G-Buffer 之前必须的 GPU 工作：host->device 屏障、arena 拷贝、compute 剔除。
     void recordPrePass(VkCommandBuffer cmd, uint32_t frameSlot);
+    // 场景区块几何版本号（任何 section 数据上传/卸载/驱逐都会递增）。
+    // 供 CSM 静态帧判断阴影深度图能否复用。
+    uint64_t geometryGeneration() const { return m_geometryGeneration; }
 
     // 录制区块 G-Buffer 绘制（在 dynamic rendering 内、viewport/scissor 已设置后调用）。
     void recordGBufferDraw(VkCommandBuffer cmd, uint32_t frameSlot);
@@ -154,6 +158,28 @@ private:
         VkDescriptorSet depthSet = VK_NULL_HANDLE;   // CSM 深度 pass set 3
         std::vector<InstanceData> stagedInstances;
         std::vector<VkBufferCopy> copies;
+        // 本帧槽 indirect 里所有 draw command 读取的 arena 实例区间 [begin,end)（实例索引）。
+        // 用于判断另一帧槽的上传是否会覆盖在途帧正在读取的顶点区间，从而免去不必要的
+        // 跨帧槽 fence 等待（流式加载时大部分上传都是新分配的、不相交区间）。
+        std::vector<std::pair<uint32_t, uint32_t>> readRanges;
+
+        // 静态帧跳过重复工作（Step 11）：记录本帧槽缓冲上一次对应的 draw list 代 /
+        // 剔除参数 / UBO 内容，未变化时跳过 host 写入、compute 剔除与描述符重写。
+        uint32_t drawListGen = 0;
+        CullParams lastCullParams{};
+        bool hasCullParams = false;
+        bool cullThisFrame = false;
+        ChunkFrameGlobals lastGlobals{};
+        bool hasLastGlobals = false;
+        bool frameUniformsDirty = false;
+
+        bool descriptorsValid = false;
+        VkBuffer descFrameUniforms = VK_NULL_HANDLE;
+        VkBuffer descSectionBases = VK_NULL_HANDLE;
+        VkBuffer descIndirect = VK_NULL_HANDLE;
+        VkBuffer descCullParams = VK_NULL_HANDLE;
+        VkDeviceSize descSectionBasesSize = 0;
+        VkDeviceSize descIndirectSize = 0;
     };
 
     bool createStaticBuffers(std::string* err);
@@ -173,7 +199,9 @@ private:
     void stageInstances(FrameSlotData& fs, const InstanceData* data, uint32_t count,
                         uint32_t dstInstanceOffset);
     void rebuildFullDrawList(ChunkManager& cm, const Camera* camera);
-    void writeSlotBuffers(FrameSlotData& fs, const ChunkFrameGlobals& globals);
+    void writeSlotBuffers(FrameSlotData& fs, const ChunkFrameGlobals& globals,
+                          bool rewriteGeometryBuffers);
+    CullParams buildCullParams(const Camera* camera, int numCommands) const;
     void writeCullParams(FrameSlotData& fs, const Camera* camera, int numCommands);
     void updateLightSSBOs(ChunkManager& cm);
     bool ensureLightBuffer(GpuBuffer& buffer, VkDeviceSize needed, VkBufferUsageFlags usage,
@@ -202,6 +230,10 @@ private:
     int m_visibleInstanceCount = 0;
 
     bool m_drawListDirty = true;
+    uint32_t m_drawListGeneration = 1; // 每次 rebuildFullDrawList 自增（静态帧跳过用）
+    uint64_t m_geometryGeneration = 0; // section 数据上传/释放/驱逐时自增（CSM 静态帧判断）
+    glm::ivec2 m_lastEvictCenter{ INT32_MIN, INT32_MIN };
+    bool m_evictDoneOnce = false;
     uint32_t m_lastActiveSetVersion = 0;
     uint32_t m_lastBuiltVisGeneration = 0;
     bool m_frameHasArenaUploads = false;

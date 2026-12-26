@@ -39,7 +39,7 @@ struct BakedVertex {
 };
 static_assert(sizeof(BakedVertex) == 36, "BakedVertex 布局需与 shader 属性 stride 一致");
 
-struct BakedGpuMesh; // GPU 句柄定义在 src/render/gl/BakedGpuMesh.h
+struct BakedGpuMesh; // 已废弃：OpenGL 烘焙路径已随 OpenGL 后端移除（宏未定义）
 #endif // IMC_BAKED_SECTION_MESH
 
 // Section：16x16x16 的子区块。Chunk 持有 4 个 Section 沿 Y 方向堆叠。
@@ -117,6 +117,16 @@ public:
     // 不处理跨 section/跨 chunk 边界面 —— 调用方需另行 stitch。
     // 参数 above/below 可为空指针，为空时表示该方向边界对外（视为可见）。
     void rebuildVisibilityInternal(const Section* above, const Section* below);
+    // 一次性构建含跨 chunk 边界的完整可见面（Task 2 worker 热路径）：
+    // 内部/垂直/4 个横向邻居层在同一遍扫描里完成，直接写入 vector/map（无重复查找、
+    // 无 ERRER 占位面）。aboveBlocks/belowBlocks 为上下 section 的方块数组（可空）；
+    // layerXP/XN/ZP/ZN 为 4 个横向邻居的 256 格边界层（可空=空气）。
+    void rebuildVisibilityWithNeighbors(const BlockState* aboveBlocks,
+                                        const BlockState* belowBlocks,
+                                        const BlockState* layerXP,
+                                        const BlockState* layerXN,
+                                        const BlockState* layerZP,
+                                        const BlockState* layerZN);
 
     // 增量：插入/删除/更新单个面（局部坐标）
     // 把它们设为 public 是为了 Chunk 在做"邻居 section 跨 16-边界面更新"时可以直接调。

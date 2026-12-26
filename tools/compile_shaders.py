@@ -5,7 +5,6 @@
   - 源文件放在 shader/vk/（按扩展名区分阶段：.vert/.frag/.comp 等）
   - 产物写到 shader/spv/，保持与源目录相同的相对路径，文件名追加 .spv
     （如 skeleton.vert -> skeleton.vert.spv，避免同名的 .vert/.frag 互相覆盖）
-  - 当前的 OpenGL 着色器仍在 shader/ 下，不使用本脚本（它们是 GL 风格 GLSL）
 
 用法：
   python tools/compile_shaders.py                # 增量编译 shader/vk/ -> shader/spv/
@@ -13,8 +12,7 @@
   python tools/compile_shaders.py --release      # 额外开启 glslc -O 优化
   python tools/compile_shaders.py --shader-dir shader/vk --out-dir shader/spv
 
-被 PropertySheet*.props 的 PreBuildEvent 调用：shader/vk/ 不存在或为空时
-直接跳过并返回 0，所以只有 OpenGL 着色器的阶段不受影响。
+被 PropertySheet*.props 的 PreBuildEvent 调用：shader/vk/ 不存在或为空时直接跳过。
 """
 
 from __future__ import annotations

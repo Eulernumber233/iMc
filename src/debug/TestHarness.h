@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 #include <glm/glm.hpp>
 
 #include "RenderDocCapture.h"
@@ -49,6 +50,9 @@ private:
 
     struct AnimState {
         AnimMode mode = AnimMode::None;
+        bool     timed = false;      // duration_sec 模式：按真实时间推进（模拟真实移动速度）
+        double   startTime = 0.0;
+        double   durationSec = 0.0;
         int      frame = 0;
         int      total = 0;
         glm::vec3 startEye{ 0.0f };
@@ -57,6 +61,20 @@ private:
         float    startPitch = 0.0f, endPitch = 0.0f;
         bool     hasLookTarget = false;
         glm::vec3 lookTarget{ 0.0f };
+    };
+
+    // 连续帧截图状态（capture.burst）：在主线程每帧渲染后读回最终画面
+    struct BurstState {
+        bool        active = false;
+        int         remaining = 0;
+        int         total = 0;
+        int         every = 1;
+        int         counter = 0;
+        int         captured = 0;
+        std::string prefix;
+        std::string pass = "final";
+        std::vector<std::string> files;
+        std::string error;
     };
 
     struct WaitUntil {
@@ -112,6 +130,11 @@ private:
     int m_waitRemaining = 0;
     WaitUntil m_waitUntil;
     AnimState m_anim;
+
+    // 帧时间追踪（trace.start / trace.stop）
+    bool               m_traceActive = false;
+    std::vector<float> m_traceMs;
+    BurstState         m_burst;
 };
 
 #endif // IMC_TEST_HARNESS

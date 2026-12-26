@@ -124,9 +124,12 @@ bool VkChunkRenderer::initialize(VkTextureMgr* textures, const std::vector<VkFor
         if (!createDescriptors(err)) break;
         if (!createPipelines(colorFormats, depthFormat, err)) break;
 
-        // 实例 arena：与 GL 相同初始规模估算
+        // 实例 arena：按 section 1.5x oversize 余量估算初始容量。
+        // 旧估算 1024/chunk 在 render_radius=16、约 74 万实例时实际占用已逼近上限
+        // （slot 分配自带 1.5x oversize），流式加载时会触发 arena.grow（vkDeviceWaitIdle +
+        // 全缓冲拷贝，实测约 20ms 卡顿）。提高到 2048/chunk 留足余量（约 18MB）。
         const uint32_t initialInstances = std::max<uint32_t>(
-            1u << 16, static_cast<uint32_t>((2 * renderRadius + 1) * (2 * renderRadius + 1) * 1024));
+            1u << 16, static_cast<uint32_t>((2 * renderRadius + 1) * (2 * renderRadius + 1) * 2048));
         if (!m_arena.initialize(initialInstances, &m_uploadManager, err)) break;
         if (!ensureLightBuffer(m_lightSSBO, 256 * SectionLightCache::BYTES,
                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -500,7 +503,16 @@ void VkChunkRenderer::sync(ChunkManager& cm, uint32_t frameSlot,
     m_frameHasArenaUploads = false;
 
     processReleasedSectionKeys(cm);
-    evictFarChunkSlots(cm);
+    // GPU slot 驱逐只在中心 chunk 变化时可能需要（新加载的 chunk 总在活跃半径内，
+    // 不会一开始就超出驱逐半径）；避免静止时每帧遍历全部 loaded chunk × 16 sections。
+    {
+        const glm::ivec2 center = cm.getCurrentCenterChunk();
+        if (!m_evictDoneOnce || center != m_lastEvictCenter) {
+            evictFarChunkSlots(cm);
+            m_lastEvictCenter = center;
+            m_evictDoneOnce = true;
+        }
+    }
 
     if (cm.getActiveSetVersion() != m_lastActiveSetVersion) {
         m_lastActiveSetVersion = cm.getActiveSetVersion();
@@ -550,7 +562,6 @@ void VkChunkRenderer::sync(ChunkManager& cm, uint32_t frameSlot,
             if (void* dst = fs.staging.map()) {
                 std::memcpy(dst, fs.stagedInstances.data(), static_cast<size_t>(bytes));
                 fs.staging.flush(0, VK_WHOLE_SIZE);
-                m_frameHasArenaUploads = !fs.copies.empty();
             }
         }
     }
@@ -568,8 +579,55 @@ void VkChunkRenderer::sync(ChunkManager& cm, uint32_t frameSlot,
         m_drawListDirty = false;
     }
 
-    writeSlotBuffers(fs, globals);
-    writeCullParams(fs, cam, static_cast<int>(m_fullCommands.size()));
+    // 静态帧跳过重复工作（Step 11）：
+    //   - draw list 未变 → 不重写 sectionBases / indirect（compute 剔除按 sectionBases.w
+    //     还原原始实例数，可重复执行）；
+    //   - 剔除参数（相机/配置）与 draw list 都未变 → 本帧槽保留上次 cull 结果，
+    //     跳过 cullParams 写入与 compute dispatch；
+    //   - FrameUniforms UBO 逐字节比较，内容相同不写入。
+    const int numCommands = static_cast<int>(m_fullCommands.size());
+    const CullParams cullNow = buildCullParams(cam, numCommands);
+    const bool drawListChanged = (fs.drawListGen != m_drawListGeneration);
+    const bool cullParamsChanged = !fs.hasCullParams ||
+        std::memcmp(&fs.lastCullParams, &cullNow, sizeof(CullParams)) != 0;
+    const bool buffersInvalid = !fs.sectionBases.valid() || !fs.indirect.valid() ||
+                                !fs.cullParams.valid();
+    const bool needCull = drawListChanged || cullParamsChanged || buffersInvalid;
+
+    writeSlotBuffers(fs, globals, drawListChanged || !fs.sectionBases.valid() ||
+                                         !fs.indirect.valid());
+    if (needCull) {
+        if (fs.cullParams.valid() && fs.cullParams.mapped()) {
+            std::memcpy(fs.cullParams.mapped(), &cullNow, sizeof(cullNow));
+            fs.cullParams.flush(0, VK_WHOLE_SIZE);
+        }
+        fs.lastCullParams = cullNow;
+        fs.hasCullParams = true;
+        fs.cullThisFrame = true;
+        fs.drawListGen = m_drawListGeneration;
+    } else {
+        fs.cullThisFrame = false;
+    }
+
+    // 仅当本帧 arena 写入区间与另一在途帧槽的顶点读取区间相交时，才需要等待另一帧槽完成；
+    // 新分配 slot 的流式上传与在途帧读取区间不相交 → 无需等待，恢复 CPU/GPU 流水线重叠。
+    {
+        bool needWait = false;
+        if (!fs.copies.empty()) {
+            const FrameSlotData& other = m_slots[(frameSlot + 1) % kFrameOverlap];
+            for (const VkBufferCopy& c : fs.copies) {
+                const uint32_t b = static_cast<uint32_t>(
+                    c.dstOffset / sizeof(InstanceData));
+                const uint32_t e = b + static_cast<uint32_t>(c.size / sizeof(InstanceData));
+                for (const auto& r : other.readRanges) {
+                    if (b < r.second && r.first < e) { needWait = true; break; }
+                }
+                if (needWait) break;
+            }
+        }
+        m_frameHasArenaUploads = needWait;
+    }
+
     updateSlotDescriptors(frameSlot);
 }
 
@@ -582,12 +640,23 @@ void VkChunkRenderer::processReleasedSectionKeys(ChunkManager& cm) {
             m_arena.free(it->second);
             m_sectionSlots.erase(it);
         }
+#if IMC_SHADOW_VSM
+        // 精确失效该 section 覆盖的 VSM 页（旧实现对任何卸载都置全量失效 →
+        // 移动中每 0.25s 卸载一批旧区块就清空整个 VSM 页表、全量重渲染尖峰）。
+        {
+            const int sectionY = int(k & 0xFFu);
+            const int chunkZ = int((k >> 8) & 0xFFFFFFu);
+            const int chunkX = int((k >> 32) & 0xFFFFFFu);
+            int cx = chunkX, cz = chunkZ;
+            if (cx & 0x800000) cx |= ~0xFFFFFF;
+            if (cz & 0x800000) cz |= ~0xFFFFFF;
+            addShadowGeometryChange(cx, sectionY, cz);
+        }
+#endif
     }
     cm.clearReleasedSectionKeys();
     m_drawListDirty = true;
-#if IMC_SHADOW_VSM
-    m_shadowFullInvalidate = true;
-#endif
+    ++m_geometryGeneration;
 }
 
 void VkChunkRenderer::evictFarChunkSlots(ChunkManager& cm) {
@@ -610,6 +679,7 @@ void VkChunkRenderer::evictFarChunkSlots(ChunkManager& cm) {
             sec.notifyGpuSlotReleased();
             chunk->markSectionDirty(sy);
             m_drawListDirty = true;
+            ++m_geometryGeneration;
 #if IMC_SHADOW_VSM
             addShadowGeometryChange(cp.x, sy, cp.y);
 #endif
@@ -639,6 +709,14 @@ void VkChunkRenderer::uploadSection(int chunkX, int chunkZ, int sectionY, Sectio
     const SectionGpuSlot oldSlot = section.getGpuSlot();
 
     const uint32_t count = static_cast<uint32_t>(data.size());
+    // 空 section 且无旧 slot：无需任何 GPU 拷贝，不应占用每帧上传预算。
+    // （新加载 chunk 的 16 个 section 全被标脏，地表 chunk 通常只有 4~6 个非空 section；
+    // 旧逻辑每个空 section 也扣 1 个 budget，实际吞吐被放大 3 倍浪费，移动/加载时
+    // 上传队列追不上导致 draw list 长时间为空。）
+    if (count == 0 && !oldSlot.valid()) {
+        section.clearDirty();
+        return;
+    }
     bool canIncremental = oldSlot.valid() && !section.fullRebuildPending() &&
                           !dirtyIdx.empty() && count <= oldSlot.capacity;
     if (canIncremental) {
@@ -690,6 +768,7 @@ void VkChunkRenderer::uploadSection(int chunkX, int chunkZ, int sectionY, Sectio
     }
 
     section.clearDirty();
+    ++m_geometryGeneration;
     --uploadBudget;
 #if IMC_SHADOW_VSM
     addShadowGeometryChange(chunkX, sectionY, chunkZ);
@@ -698,13 +777,25 @@ void VkChunkRenderer::uploadSection(int chunkX, int chunkZ, int sectionY, Sectio
 
 void VkChunkRenderer::rebuildFullDrawList(ChunkManager& cm, const Camera* camera) {
     PROFILE_SCOPE("vk.rebuildFullDrawList");
+    ++m_drawListGeneration;
     m_fullCommands.clear();
     m_sectionBases.clear();
     m_visibleInstanceCount = 0;
 
-    for (Chunk* chunk : cm.getActiveChunks()) {
+    // 视锥平面每帧只算一次并复用给所有 chunk（旧实现在 Chunk 可见性里逐 chunk 重算）
+    std::array<glm::vec4, 6> frustumPlanes{};
+    const std::array<glm::vec4, 6>* planesPtr = nullptr;
+    if (camera && camera->FrustumCullingEnabled) {
+        frustumPlanes = camera->GetFrustumPlanes();
+        planesPtr = &frustumPlanes;
+    }
+    const auto& activeChunks = cm.getActiveChunks();
+    m_fullCommands.reserve(activeChunks.size() * 8);
+    m_sectionBases.reserve(activeChunks.size() * 8);
+
+    for (Chunk* chunk : activeChunks) {
         if (!chunk->isMeshReady()) continue;
-        if (camera && !chunk->isChunkPotentiallyVisible(camera)) continue;
+        if (camera && !chunk->isChunkPotentiallyVisible(camera, planesPtr)) continue;
         uint32_t mask = chunk->getNonEmptyMask();
         const glm::ivec2 cp = chunk->getPosition();
         while (mask) {
@@ -735,14 +826,22 @@ void VkChunkRenderer::rebuildFullDrawList(ChunkManager& cm, const Camera* camera
     }
 }
 
-void VkChunkRenderer::writeSlotBuffers(FrameSlotData& fs, const ChunkFrameGlobals& globals) {
+void VkChunkRenderer::writeSlotBuffers(FrameSlotData& fs, const ChunkFrameGlobals& globals,
+                                       bool rewriteGeometryBuffers) {
     std::string err;
 
-    // ---- set 0: FrameUniforms UBO ----
-    if (fs.frameUniforms.valid() && fs.frameUniforms.mapped()) {
+    // ---- set 0: FrameUniforms UBO（逐字节比较，内容不变不写）----
+    const bool uboChanged = !fs.hasLastGlobals ||
+        std::memcmp(&fs.lastGlobals, &globals, sizeof(ChunkFrameGlobals)) != 0;
+    if (uboChanged && fs.frameUniforms.valid() && fs.frameUniforms.mapped()) {
         std::memcpy(fs.frameUniforms.mapped(), &globals, sizeof(globals));
         fs.frameUniforms.flush(0, VK_WHOLE_SIZE);
+        fs.lastGlobals = globals;
+        fs.hasLastGlobals = true;
     }
+    fs.frameUniformsDirty = uboChanged;
+
+    if (!rewriteGeometryBuffers) return;
 
     // ---- set 3: SectionBases SSBO + Indirect 命令 ----
     const VkDeviceSize basesBytes =
@@ -770,10 +869,26 @@ void VkChunkRenderer::writeSlotBuffers(FrameSlotData& fs, const ChunkFrameGlobal
                         m_fullCommands.size() * sizeof(ChunkDrawCommand));
         }
         fs.indirect.flush(0, VK_WHOLE_SIZE);
+        // 记录本帧槽 indirect 将来会读取的 arena 实例区间（跨帧上传冲突检测用）
+        fs.readRanges.clear();
+        fs.readRanges.reserve(m_fullCommands.size());
+        for (const ChunkDrawCommand& c : m_fullCommands) {
+            if (c.instanceCount == 0) continue;
+            fs.readRanges.emplace_back(c.firstInstance, c.firstInstance + c.instanceCount);
+        }
     }
 }
 
 bool VkChunkRenderer::lightBuffersNeedUpdate(ChunkManager& cm) const {
+    // 没有任何已分配光照槽/带光缓存：无需上传，也无需等待另一帧槽完成
+    // （旧实现相机移动导致 camChanged→mapDirty 每帧为真，空场景也每帧等 GPU）。
+    bool anyLight = !m_lightSlotMap.empty();
+    if (!anyLight) {
+        for (const auto& kv : cm.getLightCaches()) {
+            if (kv.second.hasAnyLight()) { anyLight = true; break; }
+        }
+    }
+    if (!anyLight) return false;
     glm::ivec3 camMin, camMax;
     computeCameraLightRange(cm, camMin, camMax);
     const bool camChanged = (camMin != m_lightSecMin || camMax != m_lightSecMax);
@@ -822,6 +937,20 @@ void VkChunkRenderer::updateLightSSBOs(ChunkManager& cm) {
     const auto& lightCaches = cm.getLightCaches();
     const auto& dirtySet = cm.getDirtyLightSections();
     if (!mapDirty && dirtySet.empty()) return;
+
+    // 全场景没有任何带光 section 且从未分配过光照槽：无需建表/上传/等待另一帧槽。
+    // （地形生成默认不含光源，旧实现每次 Task3 结果都标 mapDirty → 每帧白等 GPU fence）
+    if (m_lightSlotMap.empty()) {
+        bool anyLight = false;
+        for (const auto& kv : lightCaches) {
+            if (kv.second.hasAnyLight()) { anyLight = true; break; }
+        }
+        if (!anyLight) {
+            cm.clearDirtyLightSections();
+            cm.clearLightSectionMapDirty();
+            return;
+        }
+    }
 
     const glm::ivec3 range = m_lightSecMax - m_lightSecMin + glm::ivec3(1);
     const int totalSlots = range.x * range.y * range.z;
@@ -912,8 +1041,8 @@ void VkChunkRenderer::updateLightSSBOs(ChunkManager& cm) {
     }
 }
 
-void VkChunkRenderer::writeCullParams(FrameSlotData& fs, const Camera* cam, int numCommands) {
-    if (!fs.cullParams.valid() || !fs.cullParams.mapped()) return;
+VkChunkRenderer::CullParams VkChunkRenderer::buildCullParams(const Camera* cam,
+                                                           int numCommands) const {
     CullParams p{};
     const RuntimeConfig& cfg = RuntimeConfig::get();
     if (cam && cam->FrustumCullingEnabled) {
@@ -928,7 +1057,12 @@ void VkChunkRenderer::writeCullParams(FrameSlotData& fs, const Camera* cam, int 
     const int maxDownSections = cfg.verticalCullRatio > 0.0f
         ? static_cast<int>(m_renderRadius * cfg.verticalCullRatio) : 0;
     p.cullSettings = glm::ivec4(maxDownSections, cameraSectionY, numCommands, 0);
+    return p;
+}
 
+void VkChunkRenderer::writeCullParams(FrameSlotData& fs, const Camera* cam, int numCommands) {
+    if (!fs.cullParams.valid() || !fs.cullParams.mapped()) return;
+    const CullParams p = buildCullParams(cam, numCommands);
     std::memcpy(fs.cullParams.mapped(), &p, sizeof(p));
     fs.cullParams.flush(0, VK_WHOLE_SIZE);
 }
@@ -936,6 +1070,17 @@ void VkChunkRenderer::writeCullParams(FrameSlotData& fs, const Camera* cam, int 
 void VkChunkRenderer::updateSlotDescriptors(uint32_t frameSlot) {
     FrameSlotData& fs = m_slots[frameSlot];
     if (!fs.frameSet || !fs.sectionSet || !fs.cullSet) return;
+
+    // 描述符仅在缓冲重分配/尺寸变化时重写（Step 11：静态 set 一次写入）
+    if (fs.descriptorsValid &&
+        fs.descFrameUniforms == fs.frameUniforms.buffer() &&
+        fs.descSectionBases == fs.sectionBases.buffer() &&
+        fs.descIndirect == fs.indirect.buffer() &&
+        fs.descCullParams == fs.cullParams.buffer() &&
+        fs.descSectionBasesSize == fs.sectionBases.size() &&
+        fs.descIndirectSize == fs.indirect.size()) {
+        return;
+    }
 
     // ---- set 0: FrameUniforms ----
     {
@@ -1025,6 +1170,14 @@ void VkChunkRenderer::updateSlotDescriptors(uint32_t frameSlot) {
         }
         vkUpdateDescriptorSets(device(), 2, writes, 0, nullptr);
     }
+
+    fs.descriptorsValid = true;
+    fs.descFrameUniforms = fs.frameUniforms.buffer();
+    fs.descSectionBases = fs.sectionBases.buffer();
+    fs.descIndirect = fs.indirect.buffer();
+    fs.descCullParams = fs.cullParams.buffer();
+    fs.descSectionBasesSize = fs.sectionBases.size();
+    fs.descIndirectSize = fs.indirect.size();
 }
 
 // ============================================================================
@@ -1053,8 +1206,9 @@ void VkChunkRenderer::recordPrePass(VkCommandBuffer cmd, uint32_t frameSlot) {
     }
 
     // 3) GPU 视锥剔除（compute）：原位改写 indirect 命令的 instanceCount
+    //    静态帧（相机/场景未变）跳过：本帧槽 indirect 保留上次剔除结果
     const int cmdCount = static_cast<int>(m_fullCommands.size());
-    if (cmdCount > 0 && m_cullPipeline != VK_NULL_HANDLE) {
+    if (fs.cullThisFrame && cmdCount > 0 && m_cullPipeline != VK_NULL_HANDLE) {
         cmdBeginLabel(cmd, "FrustumCull");
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,

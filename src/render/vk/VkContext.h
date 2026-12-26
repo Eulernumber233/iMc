@@ -39,5 +39,7 @@ VkQueue graphicsQueue();
 uint32_t graphicsQueueFamily();
 VmaAllocator allocator();
 const VkContextInfo& contextInfo();
+// 进程级管线缓存（磁盘持久化到 cache/vk_pipeline_cache.bin；未启用/创建失败时为 VK_NULL_HANDLE）。
+VkPipelineCache pipelineCacheHandle();
 
 } // namespace render::vk

@@ -13,11 +13,7 @@ public:
     // 普通消费方仍应用 get()（const），避免无意改动配置。
     static RuntimeConfig& getMutable();
 
-    // 渲染后端开关："opengl"或 "vulkan"。
-    // 仅启动时解析一次；命令行 --render-backend 优先级更高。
-    std::string renderBackend = "vulkan";
-
-    // Vulkan Validation Layer 开关（仅 Vulkan 后端生效）。
+    // Vulkan Validation Layer 开关。
     // 默认 Debug 构建开启、Release 关闭；可在 runtime_config.json 用
     // "vulkan_validation" 覆盖（Layer 不可用时自动降级关闭）。
 #if defined(_DEBUG)
@@ -25,13 +21,22 @@ public:
 #else
     bool vulkanValidation = false;
 #endif
+    // 窗口/渲染分辨率（仅启动创建窗口时读取一次，热重载不改变已建窗口）：
+    //   useSystemResolution = true  → 使用当前主显示器分辨率（无边框全屏尺寸窗口），
+    //                                  忽略 windowWidth/windowHeight；
+    //   useSystemResolution = false → 使用下面配置的 windowWidth × windowHeight。
+    // 窗口客户区、交换链/渲染分辨率、所有全屏 pass 图像尺寸统一为同一尺寸。
+    bool useSystemResolution = true;
+    int  windowWidth = 1200;
+    int  windowHeight = 900;
+
     // Vulkan 垂直同步（present mode：true=FIFO，false=优先 IMMEDIATE，次选 MAILBOX/FIFO）。
     // 默认关闭：帧率不锁刷新率，帧间同步由渲染层手动管理（per-slot fence + semaphore）。
     bool vulkanVsync = false;
 
     int renderRadius = 8;                // 渲染半径（chunk），视野内加载 (2r+1)^2 个 chunk
     int maxInflightRequests = 32;        // 同时投递的最大 build 任务数，超过则暂停请求新 chunk
-    int maxUploadsPerFrame = 8;          // 每帧最多上传多少个脏 section 到 GPU
+    int maxUploadsPerFrame = 16;          // 每帧最多上传多少个脏 section 到 GPU
     int workerThreads = 0;               // 0 = 由 hardware_concurrency 自动决定
 
     // 下方 section 剔除：maxDownSections = renderRadius × verticalCullRatio
@@ -160,7 +165,8 @@ public:
     int   vsmClipmapLevels = 3;      // M4：clipmap 层数（1..4）；1 = 单层（M3 行为）
     float vsmLightSizeWorld = 2.9f;  // PCSS：光源世界尺寸（米），决定 VSM 半影宽度
                                      // 与 CSM 的 shadow_light_size × 最远级联世界跨度的语义对齐
-    bool  vsmVisibilityHalfRes = true; // PCSS 可见度 pass 半分辨率渲染 + 双线性升采样
+    bool  vsmVisibilityHalfRes = false; // PCSS 可见度半分辨率（Vulkan 迁移新增，默认关：
+                                         // 半像素采样偏移+线性放大导致 VSM 阴影边缘糊/偏移，GL 未启用）
                                        // （PCSS 是 VSM 静态帧唯一的每帧 GPU 成本，半分辨率省 4× 填充率）
 #endif
 

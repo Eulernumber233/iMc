@@ -13,10 +13,9 @@
 #include "../Player.h"
 #include "../Camera.h"
 #include "../render/RenderSystem.h"
-#include "../render/RenderBackend.h"
-#include "../render/VirtualShadowMap.h"
 #include "../render/debug/TestLights.h"
 #include "../chunk/ChunkManager.h"
+#include "../chunk/ChunkWorkerPool.h"
 #include "../chunk/BlockType.h"
 #include "../RuntimeConfig.h"
 #include "../item/ItemRegistry.h"
@@ -25,7 +24,6 @@
 
 #include <json/json.h>
 #include <GLFW/glfw3.h>
-#include "../render/gl/GLContext.h"
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -166,6 +164,10 @@ void TestHarness::beginFrame(float /*deltaTime*/) {
         else m_fps = m_fps * 0.95f + inst * 0.05f;
     }
 
+    if (m_traceActive && m_realDelta > 0.0f) {
+        m_traceMs.push_back(m_realDelta * 1000.0f);
+    }
+
     m_fpsAccum += dt;
     ++m_fpsFrames;
     if (m_fpsAccum >= 0.5) {
@@ -188,6 +190,46 @@ void TestHarness::beginFrame(float /*deltaTime*/) {
 
 void TestHarness::endFrame() {
     if (!m_server) return;
+    // 连续帧截图进行中：每帧渲染完成后读回本帧画面（不再处理其它命令，避免干扰）
+    if (m_burst.active) {
+        auto rs = m_world->getRenderSystem();
+        if (!rs) {
+            m_burst.error = "render system unavailable";
+            m_burst.remaining = 0;
+        } else {
+            if (m_burst.counter % m_burst.every == 0) {
+                char name[64];
+                std::snprintf(name, sizeof(name), "_%04d.ppm", m_burst.captured);
+                const std::string path = m_burst.prefix + name;
+                std::string err;
+                if (rs->capturePassToPPM(m_burst.pass, path, &err)) {
+                    m_burst.files.push_back(path);
+                } else {
+                    m_burst.error = err;
+                }
+                ++m_burst.captured;
+            }
+            ++m_burst.counter;
+            --m_burst.remaining;
+        }
+        if (m_burst.remaining <= 0) {
+            m_burst.active = false;
+            Json::Value r;
+            r["count"] = m_burst.captured;
+            Json::Value files(Json::arrayValue);
+            for (const auto& f : m_burst.files) files.append(f);
+            r["files"] = files;
+            r["ok"] = m_burst.error.empty();
+            if (!m_burst.error.empty()) r["error"] = m_burst.error;
+            if (m_pendingKind == "burst") {
+                m_pendingResponse = makeResponse(m_pendingId, r);
+                m_hasPendingResponse = true;
+                sendPendingResponse();
+            }
+            return;
+        }
+        return;
+    }
     // 一帧只处理一条命令：命令生效点固定在「本帧渲染完成之后」，
     // 因此 screenshot 读到的就是当前帧的 FBO 内容。
     m_server->poll([this](const std::string& line) { return handleCommand(line); });
@@ -282,7 +324,13 @@ void TestHarness::updateAnimation() {
     auto cam = m_world->getCamera();
     if (!p || !cam) { m_anim.mode = AnimMode::None; return; }
 
-    float t = (m_anim.total > 0) ? (float)(m_anim.frame + 1) / (float)m_anim.total : 1.0f;
+    float t;
+    if (m_anim.timed && m_anim.durationSec > 0.0) {
+        const double elapsed = glfwGetTime() - m_anim.startTime;
+        t = static_cast<float>(elapsed / m_anim.durationSec);
+    } else {
+        t = (m_anim.total > 0) ? (float)(m_anim.frame + 1) / (float)m_anim.total : 1.0f;
+    }
     t = glm::clamp(t, 0.0f, 1.0f);
     glm::vec3 eye = glm::mix(m_anim.startEye, m_anim.endEye, t);
     float yaw = glm::mix(m_anim.startYaw, m_anim.endYaw, t);
@@ -298,16 +346,21 @@ void TestHarness::updateAnimation() {
     applyEyeAndLook(eye, m_anim.lookTarget, true, yaw, true, pitch);
 
     ++m_anim.frame;
-    if (m_anim.frame >= m_anim.total) {
+    const bool animDone = m_anim.timed && m_anim.durationSec > 0.0
+        ? (t >= 1.0f)
+        : (m_anim.frame >= m_anim.total);
+    if (animDone) {
         m_anim.mode = AnimMode::None;
-        Json::Value r;
-        r["frames"] = m_anim.total;
-        r["eye"] = vec3Json(m_world->getPlayer()->getEyePosition());
-        r["yaw"] = m_world->getCamera()->Yaw;
-        r["pitch"] = m_world->getCamera()->Pitch;
-        m_pendingResponse = makeResponse(m_pendingId, r);
-        m_hasPendingResponse = true;
-        sendPendingResponse();
+        if (m_pendingKind == "animate") {
+            Json::Value r;
+            r["frames"] = m_anim.total;
+            r["eye"] = vec3Json(m_world->getPlayer()->getEyePosition());
+            r["yaw"] = m_world->getCamera()->Yaw;
+            r["pitch"] = m_world->getCamera()->Pitch;
+            m_pendingResponse = makeResponse(m_pendingId, r);
+            m_hasPendingResponse = true;
+            sendPendingResponse();
+        }
     }
 }
 
@@ -316,6 +369,9 @@ std::string TestHarness::buildStatsJson() {
     r["frame"] = (int)m_frameCount;
     r["fps"] = m_fps;
     r["real_delta_ms"] = m_realDelta * 1000.0f;
+    r["anim_running"] = (m_anim.mode != AnimMode::None);
+    r["anim_frame"] = m_anim.frame;
+    r["anim_total"] = m_anim.total;
 
     auto p = m_world->getPlayer();
     auto cam = m_world->getCamera();
@@ -378,6 +434,27 @@ std::string TestHarness::buildStatsJson() {
         r["chunks"]["mesh_in_flight"] = cm->getMeshInFlightCount();
         r["chunks"]["light_in_flight"] = cm->getLightInFlightCount();
         r["chunks"]["pending_light_changes"] = cm->getPendingLightChangeCount();
+        r["chunks"]["pending_block_data"] = (int)cm->getPendingBlockDataCount();
+        r["chunks"]["pending_mesh_results"] = (int)cm->getPendingMeshResultCount();
+        r["chunks"]["pending_light_results"] = (int)cm->getPendingLightResultCount();
+        r["chunks"]["missing_queue"] = (int)cm->getMissingQueueSize();
+        r["chunks"]["missing_cursor"] = (int)cm->getMissingCursor();
+        r["chunks"]["need_scan"] = cm->getNeedChunkScan();
+        {
+            const ChunkWorkerPool::Stats ws = cm->getWorkerPool().stats();
+            Json::Value w;
+            w["pending"] = (int)cm->getWorkerPool().pendingCount();
+            w["build_queue"] = (int)ws.buildQueue;
+            w["mesh_queue"] = (int)ws.meshQueue;
+            w["light_queue"] = (int)ws.lightQueue;
+            w["build_count"] = (double)ws.buildCount;
+            w["mesh_count"] = (double)ws.meshCount;
+            w["light_count"] = (double)ws.lightCount;
+            w["build_avg_ms"] = ws.buildCount ? (double)ws.buildNs / 1e6 / (double)ws.buildCount : 0.0;
+            w["mesh_avg_ms"] = ws.meshCount ? (double)ws.meshNs / 1e6 / (double)ws.meshCount : 0.0;
+            w["light_avg_ms"] = ws.lightCount ? (double)ws.lightNs / 1e6 / (double)ws.lightCount : 0.0;
+            r["workers"] = w;
+        }
     }
 
     const TestHarnessOptions& opt = testHarnessOptions();
@@ -385,18 +462,14 @@ std::string TestHarness::buildStatsJson() {
     r["harness"]["no_temporal"] = opt.noTemporal;
     r["harness"]["disable_temporal_effects"] = RuntimeConfig::get().disableTemporalEffects;
 
-    // 渲染错误（不吞掉，便于自动化门禁）：
-    //   OpenGL 后端收集 glGetError；Vulkan 后端收集 Validation Error 到 validation_errors。
+    // 渲染错误（不吞掉，便于自动化门禁）：Vulkan Validation Error 收集到 validation_errors。
+    // gl_errors 保留字段（恒为空数组）以兼容旧报告/脚本。
     Json::Value glErrors(Json::arrayValue);
     Json::Value validationErrors(Json::arrayValue);
-    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
-        if (rs) {
-            for (const std::string& e : rs->drainRenderValidationErrors()) {
-                validationErrors.append(e);
-            }
+    if (rs) {
+        for (const std::string& e : rs->drainRenderValidationErrors()) {
+            validationErrors.append(e);
         }
-    } else {
-        for (int e : render::gl::pollGlErrors()) glErrors.append(e);
     }
     r["gl_errors"] = glErrors;
     r["validation_errors"] = validationErrors;
@@ -541,12 +614,31 @@ std::string TestHarness::handleCommand(const std::string& line) {
             m_anim.endYaw = endYaw;
             m_anim.startPitch = startPitch;
             m_anim.endPitch = endPitch;
+            const double durationSec = (cmd.isMember("duration_sec") && cmd["duration_sec"].isDouble())
+                ? cmd["duration_sec"].asDouble()
+                : (cmd.isMember("duration_sec") && cmd["duration_sec"].isInt()
+                   ? (double)cmd["duration_sec"].asInt() : 0.0);
+            if (durationSec > 0.0) {
+                m_anim.timed = true;
+                m_anim.startTime = glfwGetTime();
+                m_anim.durationSec = durationSec;
+            }
             if (cmd.isMember("look_at")) {
                 m_anim.hasLookTarget = true;
                 m_anim.lookTarget = jsonVec3(cmd["look_at"]);
             }
             applyEyeAndLook(startEye, m_anim.lookTarget, true, startYaw, true, startPitch);
 
+            if (jsonBool(cmd, "async", false)) {
+                // 参考式（非阻塞）：立即返回，动画在后续帧继续推进；
+                // 客户端可在此期间发送 trace/capture 等命令。
+                m_pendingKind.clear();
+                m_hasPendingResponse = false;
+                Json::Value r;
+                r["started"] = true;
+                r["frames"] = frames;
+                return makeResponse(id, r);
+            }
             m_pendingId = id;
             m_pendingKind = "animate";
             m_hasPendingResponse = false;
@@ -607,6 +699,77 @@ std::string TestHarness::handleCommand(const std::string& line) {
             Json::Value r;
             r["count"] = (int)mgr->count();
             return makeResponse(id, r);
+        }
+
+        if (name == "trace.start") {
+            m_traceMs.clear();
+            m_traceMs.reserve(std::max(16, jsonInt(cmd, "reserve", 512)));
+            m_traceActive = true;
+            Json::Value r;
+            r["recording"] = true;
+            return makeResponse(id, r);
+        }
+
+        if (name == "trace.stop") {
+            m_traceActive = false;
+            const size_t n = m_traceMs.size();
+            std::vector<float> sorted = m_traceMs;
+            std::sort(sorted.begin(), sorted.end());
+            auto pct = [&](double p) -> float {
+                if (sorted.empty()) return 0.0f;
+                size_t idx = (size_t)std::min<double>(
+                    (double)(sorted.size() - 1), std::max(0.0, p * (double)(sorted.size() - 1)));
+                return sorted[idx];
+            };
+            auto countOver = [&](float ms) -> int {
+                int c = 0;
+                for (float v : m_traceMs) if (v > ms) ++c;
+                return c;
+            };
+            Json::Value r;
+            double sum = 0.0;
+            for (float v : m_traceMs) sum += v;
+            r["count"] = (int)n;
+            r["avg_ms"] = n ? (sum / (double)n) : 0.0;
+            r["min_ms"] = n ? (double)sorted.front() : 0.0;
+            r["max_ms"] = n ? (double)sorted.back() : 0.0;
+            r["p50_ms"] = (double)pct(0.50);
+            r["p90_ms"] = (double)pct(0.90);
+            r["p95_ms"] = (double)pct(0.95);
+            r["p99_ms"] = (double)pct(0.99);
+            r["fps_avg"] = n ? (1000.0 / (sum / (double)n)) : 0.0;
+            r["over_20ms"] = countOver(20.0f);
+            r["over_33ms"] = countOver(33.3f);
+            r["over_50ms"] = countOver(50.0f);
+            if (jsonBool(cmd, "include_samples", false)) {
+                Json::Value arr(Json::arrayValue);
+                for (float v : m_traceMs) arr.append(v);
+                r["samples_ms"] = arr;
+            }
+            return makeResponse(id, r);
+        }
+
+        if (name == "capture.burst") {
+            if (!rs) return makeError(id, "render system unavailable");
+            m_burst = BurstState{};
+            m_burst.active = true;
+            m_burst.total = std::max(1, jsonInt(cmd, "count", 8));
+            m_burst.remaining = m_burst.total;
+            m_burst.every = std::max(1, jsonInt(cmd, "every", 1));
+            m_burst.prefix = jsonString(cmd, "prefix", "burst");
+            m_burst.pass = jsonString(cmd, "pass", "final");
+            if (jsonBool(cmd, "async", false)) {
+                m_pendingKind.clear();
+                m_hasPendingResponse = false;
+                Json::Value r;
+                r["started"] = true;
+                r["count"] = m_burst.total;
+                return makeResponse(id, r);
+            }
+            m_pendingId = id;
+            m_pendingKind = "burst";
+            m_hasPendingResponse = false;
+            return "";
         }
 
         if (name == "wait") {
@@ -896,8 +1059,8 @@ std::string TestHarness::handleCommand(const std::string& line) {
         }
 
         if (name == "gl.error") {
+            // 仅 Vulkan 后端：保留命令以兼容旧脚本，恒返回空数组
             Json::Value arr(Json::arrayValue);
-            for (int e : render::gl::pollGlErrors()) arr.append(e);
             return makeResponse(id, arr);
         }
 

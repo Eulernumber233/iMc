@@ -1,12 +1,18 @@
 {
     //--------------
     // ── 渲染 ──────────────────────────────────────────
-    "render_backend": "vulkan",
+    "use_system_resolution": true,
+    //   是否使用当前系统主显示器分辨率作为窗口/渲染分辨率。
+    //   true  → 无边框窗口，客户区 = 显示器当前分辨率（忽略下面 window_width/height）；
+    //   false → 使用 window_width × window_height。仅启动创建窗口时读取一次。
+    "window_width": 1200,
+    "window_height": 900,
+    //   use_system_resolution=false 时生效的窗口/渲染分辨率（像素）。
+    //   窗口大小、交换链分辨率与所有全屏 pass 图像尺寸统一为该分辨率。
+
     "vulkan_vsync": false,
     //   Vulkan 垂直同步：false（默认）= 关闭 vsync（优先 IMMEDIATE present mode，帧间同步由
     //   渲染层手动管理：per-slot fence + semaphore）；true = FIFO 跟随刷新率
-    //   渲染后端选择："opengl"（完整 OpenGL 管线）或 "vulkan"（Vulkan 版 RenderSystem：
-    //   当前为真实区块几何 + 完整延迟光照管线）。仅启动时读取一次，可用命令行 --render-backend 覆盖
 
     "render_radius": 16,
     //   视野半径（chunk），实际加载 (2r+1)^2 个 chunk
@@ -154,7 +160,7 @@
 
     //--------------
     // ── GPU 上传 ──────────────────────────────────────
-    "max_uploads_per_frame": 16,
+    "max_uploads_per_frame": 32,
     //   每帧最多上传多少个脏 section 到 GPU arena
 
 

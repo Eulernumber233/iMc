@@ -134,6 +134,18 @@ struct BlockFaceType
     static constexpr int kLayerLookupSize = 256;
     static int side_layer_by_type[kLayerLookupSize];
     static int end_layer_by_type[kLayerLookupSize];
+    // 快速查表（由 init_type_map 填充）：[type][face] → 纹理层，避免逐面 unordered_map 查找；
+    // occludes_by_type[type] → 是否遮挡相邻面（BlockOccludesFace）。
+    static int layer_by_type_face[kLayerLookupSize][6];
+    static bool occludes_by_type[kLayerLookupSize];
+    static inline int getTextureLayerFast(BlockType t, BlockFace f) {
+        int side = side_layer_by_type[uint8_t(t)];
+        if (side >= 0) return side;
+        return layer_by_type_face[uint8_t(t)][int(f) & 7];
+    }
+    static inline bool occludesFast(BlockType t) {
+        return occludes_by_type[uint8_t(t)];
+    }
     static const int* getSideLayerLookup() { return side_layer_by_type; }
     static const int* getEndLayerLookup()  { return end_layer_by_type;  }
     static int getSideLayer(BlockType t) { return side_layer_by_type[uint8_t(t)]; }

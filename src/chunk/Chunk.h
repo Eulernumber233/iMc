@@ -82,7 +82,11 @@ public:
     }
 
     // 渲染层可见性 —— 粗剔（chunk 整体 AABB + 距离），每帧/每相机状态变化时重算并缓存
-    bool isChunkPotentiallyVisible(const Camera* camera);
+    // precomputedPlanes 非空时复用调用方本帧算好的视锥平面（避免每个 chunk 重复
+    // GetFrustumPlanes 的矩阵乘法 + 6 次 normalize；移动时这是主要 CPU 热点）。
+    bool isChunkPotentiallyVisible(
+        const Camera* camera,
+        const std::array<glm::vec4, 6>* precomputedPlanes = nullptr);
     // 渲染层可见性 —— 精剔（section AABB），调用前应先确认 isChunkPotentiallyVisible
     bool isSectionVisible(int sectionY, const Camera* camera) const;
 
@@ -140,7 +144,7 @@ public:
     uint8_t getLightNeighborsReady() const { return m_lightNeighborsReady; }
 private:
 
-    bool m_saveDirty = true; // 新生成/修改过的区块需要存档；写入磁盘后清零
+    bool m_saveDirty = false; // 仅玩家/网络修改过的区块需要存档（生成/读盘内容可由种子/磁盘重建）
 
     // 可见性缓存（chunk 粗剔结果）。用 ChunkManager 的 visGeneration 做版本号，
     // 代替每 chunk 各自 glm::distance 比较相机是否移动。0 表示首次需计算。

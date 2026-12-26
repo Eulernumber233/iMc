@@ -1,0 +1,19 @@
+{
+  "name": "step8_drop2_check",
+  "description": "Step 8 掉落物近景检查。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 25, "timeout_ms": 120000},
+    {"cmd": "wait_until", "mesh_in_flight": 0, "light_in_flight": 0, "pending_light_changes": 0, "timeout_ms": 90000},
+    {"cmd": "time.set", "hours": 9.0, "freeze": true},
+    {"cmd": "player.spectator", "enabled": true},
+    {"build": {"name": "plat", "type": "stone", "min_offset": [-3.0, -1.0, 1.0], "max_offset": [3.0, -1.0, 5.0], "settle_frames": 60}},
+    {"cmd": "camera.set", "offset": [0.0, 2.5, 6.0], "look_at_player": true, "spectator": true},
+    {"cmd": "dropped.spawn", "item": "stone", "count": 5, "pos": [0.5, 48.5, 3.0]},
+    {"cmd": "dropped.spawn", "item": "stick", "count": 3, "pos": [2.0, 48.5, 3.0]},
+    {"cmd": "dropped.spawn", "item": "dirt", "count": 20, "pos": [-1.0, 48.5, 3.0]},
+    {"cmd": "wait", "frames": 90},
+    {"sleep": 0.5},
+    {"screenshot": {"name": "drop2", "passes": ["final"]}},
+    {"assert": {"not_black": true, "no_gl_errors": true}}
+  ]
+}

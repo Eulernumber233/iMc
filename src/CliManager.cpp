@@ -2,9 +2,6 @@
 #include "save/ChunkSaveManager.h"
 #include "Data.h"
 #include "RuntimeConfig.h"
-#include "render/RenderBackend.h"
-#include "render/gl/GLContext.h"
-#include "render/gl/ShaderOptions.h"
 #include "render/vk/VkApp.h"
 #include "item/ItemRegistry.h"
 #include <iostream>
@@ -22,14 +19,6 @@
 
 namespace {
     constexpr uint16_t DEFAULT_PORT = 60011;
-
-    void framebufferSizeCallback(GLFWwindow* window, int width, int height) {
-        // Vulkan 后端没有当前 GL 上下文，不能调 glViewport；窗口尺寸变化由
-        // Vulkan 骨架循环每帧检查并重建交换链处理。
-        if (getActiveRenderBackend() == RenderBackend::OpenGL) {
-            render::gl::setViewport(0, 0, width, height);
-        }
-    }
 
     bool setWindowIcon(GLFWwindow* window, const char* iconPath) {
         int width, height, channels;
@@ -91,14 +80,18 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
                 m_cmdline.winPosY = std::atoi(argv[++i]);
             }
         } else if (arg == "--rebuild-shaders") {
-            // 强制重编着色器：忽略并删除磁盘缓存，从源码重编后重写缓存（覆盖配置文件）
-            setForceRecompileShadersOverride(1);
+            // 强制重建着色器相关缓存：忽略磁盘管线缓存（覆盖配置文件）
+            RuntimeConfig::getMutable().forceRecompileShaders = true;
         } else if (arg == "--no-rebuild-shaders") {
             // 强制走磁盘缓存查找（覆盖配置文件里的 force_recompile_shaders=true）
-            setForceRecompileShadersOverride(0);
+            RuntimeConfig::getMutable().forceRecompileShaders = false;
         } else if (arg == "--render-backend") {
-            // 渲染后端切换：opengl（默认）/ vulkan，覆盖 runtime_config 的 render_backend
-            if (i + 1 < argc) m_cmdline.renderBackend = argv[++i];
+            // 仅保留 Vulkan 后端：接受旧参数以兼容脚本，非 vulkan 给出警告后忽略
+            std::string backend = (i + 1 < argc) ? argv[++i] : "";
+            if (backend != "vulkan" && backend != "vk") {
+                std::cerr << "[CLI] 仅支持 Vulkan 后端，忽略 --render-backend " << backend
+                          << std::endl;
+            }
         } else if (arg == "--vk-screenshot") {
             // Vulkan 骨架调试：渲染若干帧后把画面读回写成 PPM 并关闭窗口
             if (i + 1 < argc) m_cmdline.vkScreenshot = argv[++i];
@@ -132,20 +125,12 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
             m_cmdline.noTemporal = true;
         } else if (arg == "--exit-after") {
             if (i + 1 < argc) m_cmdline.exitAfterSeconds = (float)std::atof(argv[++i]);
+        } else if (arg == "--vk-screenshot-pass") {
+            if (i + 1 < argc) m_cmdline.vkScreenshotPass = argv[++i];
         } else if (arg == "--lock-input") {
             // 自动化运行：忽略物理鼠标/键盘，避免用户误触改变相机或破坏方块。
             m_cmdline.lockInput = true;
 #endif
-        }
-    }
-
-    if (!m_cmdline.renderBackend.empty()) {
-        RenderBackend backend;
-        if (parseRenderBackendName(m_cmdline.renderBackend, &backend)) {
-            setRenderBackendOverride(backend);
-        } else {
-            std::cerr << "[CLI] 未知渲染后端 \"" << m_cmdline.renderBackend
-                      << "\"（可选 opengl / vulkan），将回退到配置文件/默认值" << std::endl;
         }
     }
 
@@ -163,6 +148,7 @@ void CliManager::parseCmdline(int argc, char* argv[]) {
     opt.noTemporal       = m_cmdline.noTemporal;
     opt.lockInput        = m_cmdline.lockInput;
     opt.vkScreenshotPath = m_cmdline.vkScreenshot;
+    if (!m_cmdline.vkScreenshotPass.empty()) opt.vkScreenshotPass = m_cmdline.vkScreenshotPass;
 #endif
 }
 
@@ -196,57 +182,32 @@ void CliManager::parseAddr(const std::string& line, std::string& ip, uint16_t& p
 // ============================================================================
 
 bool CliManager::initPersistentContext() {
-    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
-        if (!render::vk::initPersistentContext()) {
-            m_glfwInitialized = false;
-            return false;
-        }
-        m_glfwInitialized = true;
-        // 物品注册表是纯 JSON 数据资产，与图形 API 无关；图标纹理由 Vulkan 纹理层加载。
-        ItemRegistry::instance().load();
-        if (!render::vk::initPersistentResources()) {
-            m_glfwInitialized = false;
-            return false;
-        }
-        return true;
-    }
-
-    if (!render::gl::initPersistentContext(&m_persistentCtx)) {
+    if (!render::vk::initPersistentContext()) {
         m_glfwInitialized = false;
         return false;
     }
     m_glfwInitialized = true;
-
-    // 加载物品注册表（JSON 数据资产），图标纹理随后由渲染层在持久化上下文中加载。
+    // 物品注册表是纯 JSON 数据资产；图标纹理由 Vulkan 纹理层加载。
     ItemRegistry::instance().load();
-    render::gl::initPersistentResources();
+    if (!render::vk::initPersistentResources()) {
+        m_glfwInitialized = false;
+        return false;
+    }
     return true;
 }
 
 void CliManager::destroyPersistentContext() {
-    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
-        render::vk::shutdownPersistentContext();
-        m_glfwInitialized = false;
-        return;
-    }
-    render::gl::shutdownPersistentContext(m_persistentCtx);
-    m_persistentCtx = nullptr;
+    render::vk::shutdownPersistentContext();
     m_glfwInitialized = false;
 }
 
 GLFWwindow* CliManager::createWindow() {
-    // 共享持久化上下文，纹理等容器对象在所有窗口间共享
-    GLFWwindow* window = nullptr;
-    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
-        window = render::vk::createGameWindow();
-    } else {
-        window = render::gl::createGameWindow(m_persistentCtx);
-    }
+    GLFWwindow* window = render::vk::createGameWindow();
     if (!window) return nullptr;
-    glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
 
     setWindowIcon(window, "assets/textures/item/Axolotl_Bucket.png");
-    if (m_winPosX >= 0 && m_winPosY >= 0) {
+    if (!RuntimeConfig::get().useSystemResolution &&
+        m_winPosX >= 0 && m_winPosY >= 0) {
         glfwSetWindowPos(window, m_winPosX, m_winPosY);
     }
 
@@ -264,11 +225,7 @@ GLFWwindow* CliManager::createWindow() {
 }
 
 void CliManager::destroyWindow(GLFWwindow* window) {
-    if (getActiveRenderBackend() == RenderBackend::Vulkan) {
-        render::vk::destroyGameWindow(window);
-        return;
-    }
-    render::gl::destroyGameWindow(window, m_persistentCtx);
+    render::vk::destroyGameWindow(window);
 }
 
 // ============================================================================

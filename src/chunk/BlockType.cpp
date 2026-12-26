@@ -26,6 +26,8 @@ int BlockFaceType::lookupTextureLayer(const char* name) {
 std::unordered_map<BlockFaceType, int> BlockFaceType::type_to_texture;
 int BlockFaceType::side_layer_by_type[BlockFaceType::kLayerLookupSize] = { 0 };
 int BlockFaceType::end_layer_by_type [BlockFaceType::kLayerLookupSize] = { 0 };
+int BlockFaceType::layer_by_type_face[BlockFaceType::kLayerLookupSize][6];
+bool BlockFaceType::occludes_by_type[BlockFaceType::kLayerLookupSize] = { 0 };
 
 int BlockFaceType::getTextureLayer(BlockFaceType key) {
     auto it = type_to_texture.find(key);
@@ -85,5 +87,15 @@ void BlockFaceType::init_type_map()
     }
     side_layer_by_type[BLOCK_WOOD] = lookupTextureLayer("oak_log");
     end_layer_by_type [BLOCK_WOOD] = lookupTextureLayer("oak_log_top");
+
+    // 逐面纹理层 / 遮挡属性扁平表（建网格热路径 O(1) 数组查表）
+    for (int t = 0; t < kLayerLookupSize; ++t) {
+        occludes_by_type[t] = BlockOccludesFace(static_cast<BlockType>(t));
+        for (int f = 0; f < 6; ++f) {
+            auto it = type_to_texture.find({ static_cast<BlockType>(t),
+                                             static_cast<BlockFace>(f) });
+            layer_by_type_face[t][f] = (it != type_to_texture.end()) ? it->second : -1;
+        }
+    }
 }
 

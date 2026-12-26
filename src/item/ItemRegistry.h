@@ -6,15 +6,15 @@
 #include <memory>
 
 // ── 物品注册表（单例）────────────────────────────────────────────
-// 加载 assets/item_registry.json 里的全部物品数据资产（纯 JSON 解析，不涉及 GL）。
-// 图标纹理由渲染层（src/render/gl/GLContext.cpp 的 initPersistentResources）在纹理
+// 加载 assets/item_registry.json 里的全部物品数据资产（纯 JSON 解析，不涉及 GPU API）。
+// 图标纹理由渲染层（src/render/vk/objects/VkTextureMgr.cpp 的 loadItemIcons）在纹理
 // 加载后按 RuntimeConfig::debugMode 过滤加载，并回填 ItemDefinition::iconTexture 句柄。
 // 返回的指针在注册表生命周期内稳定。
 class ItemRegistry {
 public:
     static ItemRegistry& instance();
 
-    // 解析 JSON 并注册全部物品定义（不创建任何 GL 资源）。
+    // 解析 JSON 并注册全部物品定义（不创建任何 GPU 资源）。
     void load(const std::string& jsonPath = "assets/item_registry.json");
     void setLoadedIconCount(size_t n) { m_loadedIcons = n; }
 

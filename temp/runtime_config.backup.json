@@ -1,0 +1,219 @@
+{
+    //--------------
+    // ── 渲染 ──────────────────────────────────────────
+    "render_backend": "vulkan",
+    "vulkan_vsync": false,
+    //   Vulkan 垂直同步：false（默认）= 关闭 vsync（优先 IMMEDIATE present mode，帧间同步由
+    //   渲染层手动管理：per-slot fence + semaphore）；true = FIFO 跟随刷新率
+    //   渲染后端选择："opengl"（完整 OpenGL 管线）或 "vulkan"（Vulkan 版 RenderSystem：
+    //   当前为真实区块几何 + 完整延迟光照管线）。仅启动时读取一次，可用命令行 --render-backend 覆盖
+
+    "render_radius": 16,
+    //   视野半径（chunk），实际加载 (2r+1)^2 个 chunk
+
+    // 注：方块几何渲染路径（实例化 / 烘焙）由编译期宏 IMC_BAKED_SECTION_MESH
+    // 选择（VS 项目属性 → C/C++ → 预处理器定义），不再是运行时配置项。
+
+    "vertical_cull_ratio": 0.5,
+    //   下方 section 剔除比例：maxDownSections = render_radius × 此值
+    //   例 8×0.5=4 → 相机所在 section 向下 4 个以外不渲染。0 或负值 = 不限制
+
+    "anisotropy": 0,
+    //   各向异性过滤等级（方块纹理）。去远处地形/飞行俯视时的闪烁的核心手段。
+    //   0 = 取硬件最大（通常 16）；填具体值（如 4、8、16）则取 min(该值, 硬件最大)
+
+    "shadow_blocker_samples": 8,
+    //   PCSS blocker search 抽样数（估遮挡物平均深度）。单帧少样本靠时域累积 + TAA 降噪
+    "shadow_filter_samples": 8,
+    //   PCSS PCF filter 抽样数（半影内可见度平均）。可降到 4 看时域累积后是否仍干净
+    "shadow_light_size": 0.008,
+    //   光源"大小"（阴影贴图 UV）。越大半影越宽（阴影越软），越小越硬
+
+    "csm_cascade_count": 4,
+    //   CSM 级联数（1~4，编译期上限 4）。近处高分辨率、远处低分辨率，根治远处阴影"波浪"
+    "csm_split_lambda": 0.7,
+    //   级联切分混合系数：1=纯对数（近处极密），0=纯均匀。偏大近处更密
+    "csm_shadow_size": 2048,
+    //   每级联分辨率（重建 target 才生效，改它需重启）。4 张 2048² ≈ 1 张 4096² 内存
+    "shadow_max_distance": 180,
+    //   阴影总覆盖距离（最远级联远边界，米）。每帧重算切分即生效，可热调
+
+    // ── VSM（移植 M0：只做开关与参数骨架；M1 起被 VirtualShadowMap 消费）──
+    "shadow_mode": 0,
+    //   0=CSM，1=VSM。M0 里选 VSM 只记录配置 + 日志，渲染仍走 CSM
+    "vsm_page_world": 8.0,
+    //   M4：**最内层**（L0）一页的世界边长（米）。外层每层翻倍
+    //   L0 texel = 4m/128 = 3.125cm（原 8m/128=6.25cm）。pagesPerAxis 随之
+    //   从 16 变 32，但外层 extent 仍由 vsm_level_extent=512 决定，far 不变。
+    "vsm_page_texels": 128,
+    //   页的纹素边长（须为 2 的幂；改动需重建纹理）
+    "vsm_level_extent": 512.0,
+    //   M4：**最外层**覆盖的世界边长（米）。层 i 的 extent = 外层 / 2^(N-1-i)
+    "vsm_clipmap_levels": 3,
+    //   M4：clipmap 层数（1..4）。1 = 单层（M3 行为）；默认 3 层：
+    //   L0 128m/8m 页、L1 256m/16m 页、L2 512m/32m 页（P=16，三层共 768 页 < 池 1024）
+    //   外扩到 1024 会让每层 32×32=1024 页，三层远超共享池 → 溢出/抖动，不建议
+    "vsm_pool_pages": 1024,
+    //   物理页数（取 floor(sqrt)²；1024 → 32×32 = 1024 页池）。
+    //   page_world=8 时每层 pagesPerAxis=16，三层最多 768 个虚拟页 < 1024，不会溢出；
+    //   page_world=4 时三层可达 ~1400 页，需调回 2048。池纹理 67MB（原 132MB），
+    //   更小的池随机采样局部性更好，且不改变阴影内容。
+    "vsm_depth_bias": 0.0,
+    //   深度比较偏移（按 texel 世界尺寸折算）
+    "vsm_light_size_world": 2.9,
+    //   PCSS 光源世界尺寸（米）。与 CSM 的 shadow_light_size 同语义：
+    //   调大 → 半影更宽、阴影更柔；调小 → 更硬。默认 2.9 ≈ 0.008 × 最远级联跨度
+    "vsm_debug_view": 0,
+    //   0=关，1=页 id 伪彩，2=请求未分配高亮（M1 起使用）
+    "vsm_gpu_mark": true,
+    //   M2：true=GPU 页标记（只渲染屏幕像素真正请求的页）；
+    //   false=回退 M1 的 CPU 视锥选页（A/B 对比用）
+    "vsm_page_cache": true,
+    //   M3：true=跨帧页缓存（命中页不重画，静止场景每帧重画页数接近 0）；
+    //   false=每帧全量重画（M2 行为，A/B 对比用）
+    "vsm_page_retention_frames": 60,
+    //   M3：页连续多少帧未被请求后回收物理页（≥60，避免视角来回切换时抖动淘汰）
+    "vsm_sun_angle_step": 0.5,
+    //   M3：太阳方向变化超过多少度才重建阴影矩阵/清空页缓存（默认 0.5°）。
+    //   首次启动/时间暂停时不会触发；快速时间下可调大以降低重画率
+    "vsm_page_dilation": 1,
+    //   M2：GPU 标记后的页膨胀半径（页数）。0=不膨胀；页边缘出现漏光时可调大
+
+    "ao_directions": 4,
+    //   HBAO 采样方向数。单帧少方向（噪声大）靠时域累积降噪。
+    "ao_steps": 4,
+    //   HBAO 每方向步进次数。同上，少步数 + 时域累积
+    "ao_radius": 0.4,
+    //   AO 采样半径（世界尺度，米）。约 1 方块。越大遮蔽范围越广
+    "ao_intensity": 1.2,
+    //   AO 强度（指数）。越大接触阴影越黑
+    "ao_bias": 0.1,
+    //   AO 切线角 bias（弧度）。抑制平坦表面的自遮挡暗带，过大会丢失接触阴影
+
+    "ao_night_strength": 0.25,
+    //   AO 随昼夜淡出的夜晚底值。白天 AO 全效，夜晚淡到此值（环境光弱而均匀，强 AO 违和）。
+    //   0 = 夜晚完全无 AO；1 = 不淡出（AO 全程满强度，恢复旧行为）
+
+    "light_budget": 1.25,
+    //   总光照预算（整体亮度旋钮）。觉得整个画面偏暗就调大（如 1.4），偏亮调小
+    "ambient_day": 0.55,
+    //   白天环境光占比（未被阳光直射处的底光）。调大 → 阴影里/背阳面更亮
+    "ambient_night": 0.40,
+    //   夜晚环境光占比（夜间底光）。调大 → 夜里更亮
+    "sun_strength": 0.70,
+    //   阳光份额（正午满日照时的直射功率）。调大 → 受光面更亮、明暗对比更强
+    //   近似能量守恒：ambient_day + sun_strength ≈ 1 时，正午完全受光面亮度约等于 light_budget
+
+    "time_scale": 0.02,
+    //   时间比例：1 现实秒 = 多少游戏小时。0.02 → 一整天(24h)约 1200 现实秒（20 分钟）。
+    //   慢速时间让 VSM 太阳角度量化（vsm_sun_angle_step）的缓存失效频率更低。
+    //   o/p 键运行时可调（可负=时间倒流），此处是启动初值
+
+    "start_time_hours": 9.0,
+    //   启动时的世界时间（0–24）。9.0 = 上午 9 点，太阳名义高度角 45°；
+    //   10.0 / 11.0 ≈ 60° / 75°，12.0 = 正午（接近垂直）。
+    //   测试场景可用 time.set 覆盖。
+
+    //--------------
+    // ── 手感 / 输入 ──────────────────────────────────
+    "view_bob_enabled": true,
+    //   走路镜头抖动总开关（仅本地第一人称）
+    "view_bob_scale": 0.6,
+    //   镜头抖动幅度总比例（调试旋钮）。0 = 关闭，>1 更夸张，0.5 更含蓄
+    "view_bob_run_scale": 1.3,
+    //   奔跑时的额外幅度倍率（奔跑镜头抖动更强）
+
+    "disable_ime": true,
+    //   启动时禁用输入法(IME)：解除窗口与 IME 关联，避免进游戏后输入法切到拼音
+    //   吞掉 WASD、要先按一次 Shift 才能移动。默认开启
+
+
+
+    //--------------
+    // ── 联机 / 远程玩家平滑 ───────────────────────────
+    "net_send_rate": 60,
+    //   本地玩家位置/朝向/运动的网络发送频率（Hz，与帧率解耦，墙钟累加器驱动）。
+    //   太高浪费带宽且让接收端插值缓冲跨度过短；太低则每步位移大、外推更频繁。25 较稳。
+    //   挥手/背包等事件属性不受此节流，发生即发。热重载即时生效。
+    "net_interp_delay": 0.10,
+    //   远程玩家渲染落后最新快照的时间（秒），在真实快照间夹住做 Hermite 插值。
+    //   调大更抗网络抖动/丢包但对端显示更"过去"；约 2~3 个发送间隔（1/net_send_rate）为宜。
+    //   缓冲耗尽（丢包）时按最后速度有界外推。热重载即时生效。
+
+
+
+    //--------------
+    // ── 多线程 ────────────────────────────────────────
+    "worker_threads": 4,
+    //   0 = 自动（hardware_concurrency）；正数 = 指定线程数
+
+    "max_inflight_requests":  64,
+    //   同时投递的最大 build 任务数，超过则暂停请求新 chunk
+
+
+
+    //--------------
+    // ── GPU 上传 ──────────────────────────────────────
+    "max_uploads_per_frame": 16,
+    //   每帧最多上传多少个脏 section 到 GPU arena
+
+
+
+    //--------------
+    // ── 存档 ──────────────────────────────────────────
+    "auto_save_interval_sec": 60,
+    //   自动保存间隔（秒）；设为 0 禁用定时自动保存，区块卸载时仍会保存
+
+    "retain_margin_chunks": 6,
+    //   温存/落盘半径余量：chunk 离开渲染半径后，在 render_radius + 此值 内仍保留在内存
+    //   （不渲染、不卸载、不落盘），吸收边界来回走动的抖动；超出才落盘 + 卸载。
+    //   调大 = 更省磁盘 IO 与地形重生成，但占更多内存
+
+
+
+    //--------------
+    // ── 调试 ──────────────────────────────────────────
+    "print_profile_every_second": true,
+    //   每秒打印一次 profiler 汇总（各函数耗时 + 频道指标）
+    //   验证网络线程化阶段 2：原地静止跑 Host+Join，看主线程 net.* 各段【毫秒数】——
+    //   net.dispatch/net.pushChunks/net.pollSerialize/net.propSync 应都趋近 0（dispatch 除外，
+    //   它含 chunk 导入）。FPS 在单机多开下被 GPU 争抢污染，不可作为网络开销的判据，只看 CPU ms。
+
+    "profile_detailed": false,
+    //   细粒度计时/计数开关：关闭时（默认）完全绕过热路径里的细分插桩
+    //   （cullPass 每 chunk 的 rdc.cull.* 计时、getVisibleSectionMask 每 section 的 vis.*
+    //   计数），连 steady_clock::now() 都不调，零开销。仅排查 cullPass 内部分布时才开。
+
+    "verbose_texture_loading": false,
+    //   输出纹理加载详情日志（每次启动时输出纹理加载信息，可关闭以减少干扰）
+
+    "verbose_shader_loading": false,
+    //   输出着色器编译日志（编译成功/失败消息，可关闭以减少干扰）
+
+    "force_recompile_shaders": false,
+    //   强制重新编译着色器：true 则忽略并删除磁盘缓存(cache/shaders/*.bin)，从源码重编后
+    //   重写缓存。缓存键已包含「路径 + 文件内容 + 预定义宏」，改源码会自动失效，通常无需置 true。
+    //   命令行 --rebuild-shaders / --no-rebuild-shaders 优先级高于此字段。
+
+    "disable_temporal_effects": false,
+    //   关闭 TAA / AO 时域累积 / 阴影时域累积（测试确定性开关）。
+    //   true：不做亚像素抖动、AO 直接单帧 blur、阴影直接读单帧可见度；
+    //   同一相机位姿下多帧截图完全一致，便于自动差分与时序分析。
+    //   也可在 F1 面板「Temporal effects」里实时切换。
+
+    "debug_mode": true
+    //   调试模式：true 时物品注册表只加载标记 load_in_debug 的物品图标，
+    //   避免每次启动加载 assets/minecraft/textures/item 下全量 600+ 张图标。
+    //   正式发布置 false 加载全量物品资源。
+}
+
+
+
+
+
+
+
+
+
+
+

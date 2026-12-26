@@ -62,17 +62,22 @@ inline void splitChunkBufferToBoxes(
     constexpr int D = ChunkConstants::CHUNK_DEPTH;
     constexpr int SEC_H = ChunkConstants::SECTION_HEIGHT;
     constexpr int SEC_COUNT = CHUNK_SECTION_COUNT;
+    constexpr size_t SEC_VOL = static_cast<size_t>(SEC_H) * D * W;
     for (int sy = 0; sy < SEC_COUNT; ++sy) {
         auto box = std::make_shared<BlockBox>();
         auto srcList = std::make_shared<std::vector<uint16_t>>();
         BlockState* dst = box->blocks.data();
+        const BlockState* secSrc = src + static_cast<size_t>(sy) * SEC_VOL;
+        // chunk 整体布局 (worldY*D+z)*W+x 与 section 局部布局 (y*D+z)*W+x 完全一致 → 整段 memcpy
+        std::memcpy(dst, secSrc, SEC_VOL * sizeof(BlockState));
+        // 扫描发光方块（目前只有 GLOWSTONE / TORCH；直接枚举避免逐格 switch/构造 LightDef）
         for (int y = 0; y < SEC_H; ++y) {
-            int worldY = sy * SEC_H + y;
+            const int worldY = sy * SEC_H + y;
             for (int z = 0; z < D; ++z) {
+                const int rowBase = (y * D + z) * W;
                 for (int x = 0; x < W; ++x) {
-                    BlockState state = src[(worldY * D + z) * W + x];
-                    dst[(y * D + z) * W + x] = state;
-                    if (isEmissive(state.type())) {
+                    const BlockType t = dst[rowBase + x].type();
+                    if (t == BLOCK_GLOWSTONE || t == BLOCK_TORCH) {
                         srcList->push_back(packChunkLightPos(x, worldY, z));
                     }
                 }

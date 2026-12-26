@@ -211,6 +211,7 @@ def summarize_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     vsm_overflow = []
     pages_rendered = []
     gl_errors = 0
+    validation_errors = 0
     chunks_loaded = []
     for r in records:
         res = r.get("result", r)
@@ -230,6 +231,9 @@ def summarize_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         ge = res.get("gl_errors")
         if isinstance(ge, list):
             gl_errors += len(ge)
+        ve = res.get("validation_errors")
+        if isinstance(ve, list):
+            validation_errors += len(ve)
 
     def _range(v):
         return {"min": min(v), "max": max(v), "avg": sum(v) / len(v)} if v else None
@@ -241,4 +245,5 @@ def summarize_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         "vsm_pages_rendered": _range(pages_rendered),
         "chunks_loaded": _range(chunks_loaded),
         "gl_error_count": gl_errors,
+        "validation_error_count": validation_errors,
     }

@@ -81,6 +81,16 @@ void RuntimeConfig::loadFrom(const std::string& path) {
     ss << ifs.rdbuf();
     std::string content = ss.str();
 
+    // 去掉可能存在的 UTF-8 BOM（某些编辑器保存会带上；jsoncpp 0.5.0 会报
+    // Line 1 Column 1 解析失败并静默回退默认值 —— render_radius 默认 8，看起来像
+    // “渲染距离被偷偷调小”）。
+    if (content.size() >= 3 &&
+        static_cast<unsigned char>(content[0]) == 0xEF &&
+        static_cast<unsigned char>(content[1]) == 0xBB &&
+        static_cast<unsigned char>(content[2]) == 0xBF) {
+        content.erase(0, 3);
+    }
+
     Json::Value root;
     Json::Reader reader;
     std::string clean = stripJsonComments(content);
@@ -90,7 +100,9 @@ void RuntimeConfig::loadFrom(const std::string& path) {
         return;
     }
 
-    if (root.isMember("render_backend")) renderBackend = root["render_backend"].asString();
+    if (root.isMember("use_system_resolution")) useSystemResolution = root["use_system_resolution"].asBool();
+    if (root.isMember("window_width")) windowWidth = root["window_width"].asInt();
+    if (root.isMember("window_height")) windowHeight = root["window_height"].asInt();
     if (root.isMember("vulkan_validation")) vulkanValidation = root["vulkan_validation"].asBool();
     if (root.isMember("vulkan_vsync")) vulkanVsync = root["vulkan_vsync"].asBool();
     if (root.isMember("render_radius")) renderRadius = root["render_radius"].asInt();

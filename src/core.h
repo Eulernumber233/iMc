@@ -3,7 +3,7 @@
 #define _CORE_H_
 
 // 基础公共头：只放平台/渲染无关的东西（glm、STL、全局常量）。
-// 不要在这里 include OpenGL / GLFW / Assimp / stb，避免所有 TU 被动依赖 GPU API。
+// 不要在这里 include Vulkan / GLFW / Assimp / stb，避免所有 TU 被动依赖 GPU API。
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>

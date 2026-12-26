@@ -10,6 +10,7 @@
 #include <bitset>
 #include <unordered_set>
 #include <shared_mutex>
+#include <chrono>
 
 ChunkWorkerPool::ChunkWorkerPool() = default;
 
@@ -81,6 +82,7 @@ void ChunkWorkerPool::submitMeshBuild(const MeshBuildInput& input) {
         j.kind = JOB_MESH;
         j.meshInput = input;
         m_jobs.push_back(std::move(j));
+        m_meshQueued.fetch_add(1, std::memory_order_relaxed);
     }
     m_jobCV.notify_one();
 }
@@ -102,6 +104,7 @@ void ChunkWorkerPool::submitLightBuild(LightBuildInput&& input) {
     {
         std::lock_guard<std::mutex> lk(m_lightJobMutex);
         m_lightJobs.push_back(std::move(input));
+        m_lightQueued.fetch_add(1, std::memory_order_relaxed);
     }
     m_jobCV.notify_all();  // 唤醒所有 worker，其中一个会取走 light job
 }
@@ -142,6 +145,73 @@ std::vector<std::unique_ptr<LightBuildResult>> ChunkWorkerPool::drainLightResult
     return out;
 }
 
+ChunkWorkerPool::Stats ChunkWorkerPool::stats() const {
+    Stats st;
+    st.buildNs = m_buildNs.load(std::memory_order_relaxed);
+    st.meshNs = m_meshNs.load(std::memory_order_relaxed);
+    st.lightNs = m_lightNs.load(std::memory_order_relaxed);
+    st.buildCount = m_buildCount.load(std::memory_order_relaxed);
+    st.meshCount = m_meshCount.load(std::memory_order_relaxed);
+    st.lightCount = m_lightCount.load(std::memory_order_relaxed);
+    st.meshQueue = m_meshQueued.load(std::memory_order_relaxed);
+    st.lightQueue = m_lightQueued.load(std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(const_cast<std::mutex&>(m_jobMutex));
+        uint32_t bq = 0, mq = 0;
+        for (const Job& j : m_jobs) {
+            if (j.kind == JOB_BUILD || j.kind == JOB_NET_IMPORT) ++bq;
+            else if (j.kind == JOB_MESH) ++mq;
+        }
+        st.buildQueue = bq;
+        st.meshQueue = mq;
+    }
+    {
+        std::lock_guard<std::mutex> lk(const_cast<std::mutex&>(m_lightJobMutex));
+        st.lightQueue = static_cast<uint32_t>(m_lightJobs.size());
+    }
+    return st;
+}
+
+size_t ChunkWorkerPool::pruneStaleJobs(
+    const std::function<bool(const glm::ivec2&)>& keepRelevant) {
+    if (!keepRelevant) return 0;
+    size_t removed = 0;
+    {
+        std::lock_guard<std::mutex> lk(m_jobMutex);
+        auto it = m_jobs.begin();
+        while (it != m_jobs.end()) {
+            const bool isMesh = (it->kind == JOB_MESH);
+            const glm::ivec2 pos = isMesh ? it->meshInput.pos : it->pos;
+            if (isMesh) {
+                if (!keepRelevant(pos)) {
+                    // 注意：NET_IMPORT 也计入 m_pending；BUILD/NET_IMPORT 同处理
+                    m_meshQueued.fetch_sub(1, std::memory_order_relaxed);
+                    it = m_jobs.erase(it);
+                    ++removed;
+                } else ++it;
+            } else {
+                if (!keepRelevant(pos)) {
+                    m_pending.fetch_sub(1, std::memory_order_relaxed);
+                    it = m_jobs.erase(it);
+                    ++removed;
+                } else ++it;
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_lightJobMutex);
+        auto it = m_lightJobs.begin();
+        while (it != m_lightJobs.end()) {
+            if (!keepRelevant(it->pos)) {
+                m_lightQueued.fetch_sub(1, std::memory_order_relaxed);
+                it = m_lightJobs.erase(it);
+                ++removed;
+            } else ++it;
+        }
+    }
+    return removed;
+}
+
 void ChunkWorkerPool::workerMain() {
     while (true) {
         // ── 优先检查 Task 3 光照队列 ──
@@ -153,10 +223,16 @@ void ChunkWorkerPool::workerMain() {
                 m_lightJobRunning.store(true, std::memory_order_relaxed);
                 LightBuildInput input = std::move(m_lightJobs.front());
                 m_lightJobs.pop_front();
+                m_lightQueued.fetch_sub(1, std::memory_order_relaxed);
                 lk.unlock();
 
                 auto result = std::make_unique<LightBuildResult>();
+                const auto lt0 = std::chrono::steady_clock::now();
                 lightBuildOne(input, *result);
+                m_lightNs.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() - lt0).count(),
+                                    std::memory_order_relaxed);
+                m_lightCount.fetch_add(1, std::memory_order_relaxed);
 
                 {
                     std::lock_guard<std::mutex> dlk(m_lightDoneMutex);
@@ -194,7 +270,12 @@ void ChunkWorkerPool::workerMain() {
         if (job.kind == JOB_BUILD) {
             auto result = std::make_unique<BlockDataResult>();
             result->pos = job.pos;
+            const auto bt0 = std::chrono::steady_clock::now();
             buildOne(job.pos, *result);
+            m_buildNs.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now() - bt0).count(),
+                                std::memory_order_relaxed);
+            m_buildCount.fetch_add(1, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lk(m_blockDoneMutex);
                 m_blockDone.push_back(std::move(result));
@@ -215,7 +296,13 @@ void ChunkWorkerPool::workerMain() {
             // JOB_MESH
             auto result = std::make_unique<ChunkBuildResult>();
             result->pos = job.meshInput.pos;
+            m_meshQueued.fetch_sub(1, std::memory_order_relaxed);
+            const auto mt0 = std::chrono::steady_clock::now();
             meshBuildOne(job.meshInput, *result);
+            m_meshNs.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now() - mt0).count(),
+                               std::memory_order_relaxed);
+            m_meshCount.fetch_add(1, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lk(m_meshDoneMutex);
                 m_meshDone.push_back(std::move(result));
@@ -367,48 +454,43 @@ void ChunkWorkerPool::meshBuildOne(const MeshBuildInput& in, ChunkBuildResult& o
         out.sections[sy].rebuildBakedMeshFromBlocks(aboveBox, belowBox, nb);
     }
 #else
-    // 邻居边界层临时缓冲
-    BlockState layer[SEC_H * (W > D ? W : D)];
+    // 4 个横向邻居边界层（每个 256 格）
+    BlockState layerXP[SEC_H * W], layerXN[SEC_H * W];
+    BlockState layerZP[SEC_H * W], layerZN[SEC_H * W];
+    const BlockState* pXP = nullptr;
+    const BlockState* pXN = nullptr;
+    const BlockState* pZP = nullptr;
+    const BlockState* pZN = nullptr;
 
-    // 计算每个 section 的可见性（含垂直邻居 + 横向邻居）
     for (int sy = 0; sy < ChunkBuildResult::SECTION_COUNT; ++sy) {
-        const Section* above = (sy + 1 < ChunkBuildResult::SECTION_COUNT)
-            ? &out.sections[sy + 1] : nullptr;
-        const Section* below = (sy > 0) ? &out.sections[sy - 1] : nullptr;
-
-        // 内部 + 垂直边界
-        out.sections[sy].rebuildVisibilityInternal(above, below);
-
-        Section& sec = out.sections[sy];
-
-        // +X 边界
         if (in.neighbors[0][sy]) {
-            copyBoundaryLayerFromBox(in.neighbors[0][sy], LEFT, layer);
-            for (int y = 0; y < SEC_H; ++y)
-                for (int z = 0; z < D; ++z)
-                    sec.updateFaceWithNeighbor(W - 1, y, z, RIGHT, layer[y * D + z]);
-        }
-        // -X 边界
+            copyBoundaryLayerFromBox(in.neighbors[0][sy], LEFT, layerXP);
+            pXP = layerXP;
+        } else pXP = nullptr;
         if (in.neighbors[1][sy]) {
-            copyBoundaryLayerFromBox(in.neighbors[1][sy], RIGHT, layer);
-            for (int y = 0; y < SEC_H; ++y)
-                for (int z = 0; z < D; ++z)
-                    sec.updateFaceWithNeighbor(0, y, z, LEFT, layer[y * D + z]);
-        }
-        // +Z 边界
+            copyBoundaryLayerFromBox(in.neighbors[1][sy], RIGHT, layerXN);
+            pXN = layerXN;
+        } else pXN = nullptr;
         if (in.neighbors[2][sy]) {
-            copyBoundaryLayerFromBox(in.neighbors[2][sy], BACK, layer);
-            for (int y = 0; y < SEC_H; ++y)
-                for (int x = 0; x < W; ++x)
-                    sec.updateFaceWithNeighbor(x, y, D - 1, FRONT, layer[y * W + x]);
-        }
-        // -Z 边界
+            copyBoundaryLayerFromBox(in.neighbors[2][sy], BACK, layerZP);
+            pZP = layerZP;
+        } else pZP = nullptr;
         if (in.neighbors[3][sy]) {
-            copyBoundaryLayerFromBox(in.neighbors[3][sy], FRONT, layer);
-            for (int y = 0; y < SEC_H; ++y)
-                for (int x = 0; x < W; ++x)
-                    sec.updateFaceWithNeighbor(x, y, 0, BACK, layer[y * W + x]);
-        }
+            copyBoundaryLayerFromBox(in.neighbors[3][sy], FRONT, layerZN);
+            pZN = layerZN;
+        } else pZN = nullptr;
+
+        // 上下 section 的方块数组直接来自 self box（零额外锁；self 尚未 LOADED）
+        const BlockState* aboveBlocks = (sy + 1 < ChunkBuildResult::SECTION_COUNT &&
+                                         in.self[sy + 1])
+            ? in.self[sy + 1]->blocks.data() : nullptr;
+        const BlockState* belowBlocks = (sy > 0 && in.self[sy - 1])
+            ? in.self[sy - 1]->blocks.data() : nullptr;
+
+        // 内部 + 垂直边界 + 4 个横向跨 chunk 边界一次成型（不再走 updateFaceWithNeighbor 逐格
+        // 哈希查找/ERRER 占位，Debug 下快一个数量级）
+        out.sections[sy].rebuildVisibilityWithNeighbors(
+            aboveBlocks, belowBlocks, pXP, pXN, pZP, pZN);
     }
 #endif
 }

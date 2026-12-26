@@ -1,0 +1,12 @@
+{
+  "name": "step10_passes",
+  "description": "Step 10：Vulkan 全 pass 读回（lighting/position/normal/albedo/properties/depth/ao/shadowvis/final）与 validation 断言。",
+  "steps": [
+    {"cmd": "wait_until", "loaded_chunks": 9, "timeout_ms": 120000},
+    {"cmd": "wait", "frames": 30},
+    {"sleep": 1.0},
+    {"stats": {"name": "passes"}},
+    {"screenshot": {"name": "allpass", "passes": ["final", "lighting", "position", "normal", "albedo", "properties", "depth", "shadowvis", "ao"]}},
+    {"assert": {"not_black": true, "no_gl_errors": true, "min_chunks_loaded": 9}}
+  ]
+}

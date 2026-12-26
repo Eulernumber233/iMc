@@ -92,9 +92,13 @@ void ChunkManager::update(std::shared_ptr<Camera> camera) {
         (int)std::floor(m_camera->Position.z / Chunk::DEPTH)
     );
     if (cameraChunk != m_currentCenterChunk) {
+        const glm::ivec2 delta = cameraChunk - m_currentCenterChunk;
+        const bool bigJump = std::max(std::abs(delta.x), std::abs(delta.y)) > 4;
         m_currentCenterChunk = cameraChunk;
         updateActiveChunks(m_camera->Position);
         m_needChunkScan = true;
+        // 大幅移动/传送后立刻触发一次远距离清理，尽快释放旧区块
+        if (bigJump) m_unloadTimer = UNLOAD_CHECK_INTERVAL_SEC;
     }
 
     float camDist = glm::distance(m_lastVisCameraPos, m_camera->Position);
@@ -126,16 +130,23 @@ void ChunkManager::update(std::shared_ptr<Camera> camera) {
         float dt = (float)(now - m_lastSaveCheckTime);
         m_lastSaveCheckTime = now;
 
-        m_autoSaveTimer += dt;
-        if (m_autoSaveTimer >= (float)m_autoSaveIntervalSec) {
-            doAutoSave();
-            m_autoSaveTimer = 0.0f;
+        // auto_save_interval_sec == 0 表示禁用定时存档（退出/卸载仍存盘）。
+        // 旧实现 0 >= 0 恒真 → 每帧全量扫描并存盘（harness test-mode 设 0 时每帧 doAutoSave）。
+        if (m_autoSaveIntervalSec > 0) {
+            m_autoSaveTimer += dt;
+            if (m_autoSaveTimer >= (float)m_autoSaveIntervalSec) {
+                m_autoSaveTimer = 0.0f;
+                m_autoSaveActive = true;
+            }
+        }
+        if (m_autoSaveActive) {
+            doAutoSaveStep();
         }
 
         // 远距离卸载降频：每 UNLOAD_CHECK_INTERVAL_SEC 扫一次即可，
         // chunk 不会在一帧内从渲染半径冲到卸载半径外（边界在 render+UNLOAD_MARGIN 之外）。
         m_unloadTimer += dt;
-        if (m_unloadTimer >= UNLOAD_CHECK_INTERVAL_SEC) {
+        if (m_unloadTimer >= UNLOAD_CHECK_INTERVAL_SEC || m_unloadBacklog) {
             unloadDistantChunks();
             m_unloadTimer = 0.0f;
         }
@@ -292,6 +303,86 @@ bool ChunkManager::isDataRelevant(const glm::ivec2& chunkPos, int margin) const 
     return false;
 }
 
+void ChunkManager::pruneStaleWork() {
+    PROFILE_SCOPE("pruneStaleWork");
+    auto relevant = [this](const glm::ivec2& p) {
+        return isDataRelevant(p, m_retainMargin);
+    };
+    auto keyRelevant = [this](ChunkKey k) {
+        int cx = (int32_t)(k >> 32);
+        int cz = (int32_t)(k & 0xFFFFFFFFLL);
+        return isDataRelevant(glm::ivec2(cx, cz), m_retainMargin);
+    };
+    // 1) 尚未开始的排队任务
+    m_workerPool.pruneStaleJobs(relevant);
+    // 2) 在途跟踪集合（被清理的排队任务 / 正在执行但已不相关的任务都移除；
+    //    旧结果稍后到达时集成阶段会按相关性丢弃或 dup 检查跳过）
+    for (auto it = m_inFlight.begin(); it != m_inFlight.end();) {
+        if (!keyRelevant(it->first)) it = m_inFlight.erase(it); else ++it;
+    }
+    for (auto it = m_meshInFlight.begin(); it != m_meshInFlight.end();) {
+        if (!keyRelevant(*it)) it = m_meshInFlight.erase(it); else ++it;
+    }
+    for (auto it = m_lightInFlight.begin(); it != m_lightInFlight.end();) {
+        if (!keyRelevant(*it)) it = m_lightInFlight.erase(it); else ++it;
+    }
+    // 3) 主线程 pending 队列（已从 worker 取回但尚未消费）
+    {
+        std::deque<std::unique_ptr<BlockDataResult>> kept;
+        for (auto& r : m_pendingBlockData) {
+            if (r && relevant(r->pos)) kept.push_back(std::move(r));
+            else if (r) m_inFlight.erase(chunkPosToKey(r->pos));
+        }
+        m_pendingBlockData.swap(kept);
+    }
+    {
+        std::deque<std::unique_ptr<ChunkBuildResult>> kept;
+        for (auto& r : m_pendingMeshResults) {
+            if (r && relevant(r->pos)) kept.push_back(std::move(r));
+            else if (r) m_meshInFlight.erase(chunkPosToKey(r->pos));
+        }
+        m_pendingMeshResults.swap(kept);
+    }
+    {
+        std::deque<std::unique_ptr<LightBuildResult>> kept;
+        for (auto& r : m_pendingLightResults) {
+            if (r && relevant(r->pos)) kept.push_back(std::move(r));
+            else if (r) m_lightInFlight.erase(chunkPosToKey(r->pos));
+        }
+        m_pendingLightResults.swap(kept);
+    }
+    // 4) 已就绪但已远离的 block-ready 数据（无 mesh 在途）直接丢弃以释放内存
+    for (auto it = m_blockReady.begin(); it != m_blockReady.end();) {
+        int cx = (int32_t)(it->first >> 32);
+        int cz = (int32_t)(it->first & 0xFFFFFFFFLL);
+        if (!isDataRelevant(glm::ivec2(cx, cz), m_retainMargin) &&
+            !m_meshInFlight.count(it->first)) {
+            m_blockReadyDirty.erase(it->first);
+            it = m_blockReady.erase(it);
+        } else ++it;
+    }
+}
+
+void ChunkManager::rebuildMissingQueue() {
+    m_missingQueue.clear();
+    m_missingCursor = 0;
+    if (!m_loadCenters.empty()) return;  // 多中心（Host）走原有全局扫描
+    const int loadR = m_renderRadius + DATA_MARGIN;
+    for (int r = 0; r <= loadR; ++r) {
+        for (int dx = -r; dx <= r; ++dx) {
+            for (int dz = -r; dz <= r; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
+                glm::ivec2 cp(m_currentCenterChunk.x + dx, m_currentCenterChunk.y + dz);
+                ChunkKey key = chunkPosToKey(cp);
+                if (m_loadedChunks.find(key) != m_loadedChunks.end()) continue;
+                if (m_blockReady.find(key) != m_blockReady.end()) continue;
+                if (m_inFlight.find(key) != m_inFlight.end()) continue;
+                m_missingQueue.push_back(cp);
+            }
+        }
+    }
+}
+
 void ChunkManager::updateActiveChunks(const glm::vec3& cameraPos) {
     m_activeChunks.clear();
     ++m_activeSetVersion;
@@ -316,10 +407,14 @@ void ChunkManager::updateActiveChunks(const glm::vec3& cameraPos) {
         }
     }
 
+    // 相机中心变化：先清理远离的排队/在途/待集成任务与 block-ready 数据，
+    // 再重建缺失队列（避免旧位置的延迟任务占用 worker 拖慢新区块加载）
+    pruneStaleWork();
+    rebuildMissingQueue();
+    m_needChunkScan = true;
     if ((int)m_inFlight.size() < m_maxInflightRequests) {
         requestMissingChunks();
     }
-    
 }
 
 // ============================================================================
@@ -378,6 +473,30 @@ void ChunkManager::requestMissingChunks() {
             }
         }
         if (!foundMissing) m_needChunkScan = false;
+        return;
+    }
+
+    // 单中心本地模式：消费预生成的有序缺失队列（O(1)/次，避免每帧从中心重扫全部
+    // (2r+1)² 个格子；Debug 下这曾占 ~1.4ms/帧）。
+    if (m_loadCenters.empty()) {
+        const int loadR = m_renderRadius + DATA_MARGIN;
+        while (m_missingCursor < m_missingQueue.size()) {
+            if ((int)m_inFlight.size() >= m_maxInflightRequests) {
+                m_needChunkScan = true;
+                return;
+            }
+            glm::ivec2 cp = m_missingQueue[m_missingCursor++];
+            // 中心移动后队列里旧位置的坐标可能已超出范围：跳过
+            if (std::max(std::abs(cp.x - m_currentCenterChunk.x),
+                         std::abs(cp.y - m_currentCenterChunk.y)) > loadR) continue;
+            ChunkKey key = chunkPosToKey(cp);
+            if (getChunk(cp)) continue;
+            if (m_blockReady.find(key) != m_blockReady.end()) continue;
+            if (m_inFlight.find(key) != m_inFlight.end()) continue;
+            requestChunkLoad(cp);
+        }
+        // 队列耗尽：可能还有被清理掉的 inflight 需要重试（等下个中心变化/重扫）
+        m_needChunkScan = false;
         return;
     }
 
@@ -490,6 +609,8 @@ void ChunkManager::integrateBlockData() {
         // 已存在（loaded 或 block-ready）→ 跳过
         if (m_loadedChunks.find(key) != m_loadedChunks.end()) continue;
         if (m_blockReady.find(key) != m_blockReady.end()) continue;
+        // 玩家已远离（飞行/传送途中提交的任务返回）→ 直接丢弃，不占 block-ready 内存
+        if (!isDataRelevant(r->pos, m_retainMargin)) continue;
 
         // 进入 BLOCK_READY（直接 move worker 产出的 16 个 box + 光源缓存）
         BlockReadyEntry entry;
@@ -623,6 +744,7 @@ void ChunkManager::integrateMeshResults() {
     if (m_pendingMeshResults.empty()) return;
 
     int budget = MAX_MESH_INTEGRATE_PER_FRAME;
+    const double t0 = glfwGetTime();
     while (budget > 0 && !m_pendingMeshResults.empty()) {
         auto r = std::move(m_pendingMeshResults.front());
         m_pendingMeshResults.pop_front();
@@ -631,10 +753,18 @@ void ChunkManager::integrateMeshResults() {
         m_meshInFlight.erase(key);
 
         if (m_loadedChunks.find(key) != m_loadedChunks.end()) continue;
+        // 已远离的区块不再装入（否则 loaded 集合在飞行中无界膨胀且拖慢清理）
+        if (!isDataRelevant(r->pos, m_retainMargin)) {
+            m_blockReady.erase(key);
+            m_blockReadyDirty.erase(key);
+            continue;
+        }
 
         loadMeshResult(*r);
 
         --budget;
+        // 时间预算：Debug 下 loadMeshResult 约 0.5~0.8ms，避免一次装入 8 块造成 >5ms 尖峰
+        if ((glfwGetTime() - t0) * 1000.0 >= 1.5) break;
     }
     Profiler::addCounter("imr.queueDepth", (int64_t)m_pendingMeshResults.size());
 }
@@ -954,6 +1084,44 @@ void ChunkManager::doAutoSave() {
     saveDirtyBlockReadyChunks();
 }
 
+void ChunkManager::doAutoSaveStep() {
+    if (!m_saveManager) { m_autoSaveActive = false; return; }
+    PROFILE_SCOPE("doAutoSaveStep");
+    const double t0 = glfwGetTime();
+    constexpr int kMaxChunksPerFrame = 2;
+    constexpr double kBudgetMs = 1.5;
+    int saved = 0;
+    bool hitBudget = false;
+    for (auto& kv : m_loadedChunks) {
+        Chunk* c = kv.second.get();
+        if (!c || !c->isSaveDirty()) continue;
+        saveChunkToDisk(c);
+        ++saved;
+        if (saved >= kMaxChunksPerFrame || (glfwGetTime() - t0) * 1000.0 >= kBudgetMs) {
+            hitBudget = true;
+            break;
+        }
+    }
+    if (hitBudget) return;  // 还有（可能）脏 chunk，下帧继续
+    // 剩余给 block-ready 脏 chunk（网络改动），同样限流 2 个/帧
+    if (!m_blockReadyDirty.empty()) {
+        int n = 0;
+        std::vector<ChunkKey> done;
+        for (ChunkKey key : m_blockReadyDirty) {
+            auto it = m_blockReady.find(key);
+            if (it != m_blockReady.end()) {
+                saveBlockReadyChunkToDisk(key, it->second.boxes);
+            }
+            done.push_back(key);
+            if (++n >= kMaxChunksPerFrame) break;
+        }
+        for (ChunkKey key : done) m_blockReadyDirty.erase(key);
+        if (m_blockReadyDirty.empty()) m_autoSaveActive = false;
+        return;
+    }
+    m_autoSaveActive = false;
+}
+
 void ChunkManager::saveBlockReadyChunkToDisk(ChunkKey key, const ChunkBoxes& boxes) {
     if (!m_saveManager) return;
     constexpr int VOL = ChunkConstants::CHUNK_VOLUME;
@@ -1100,15 +1268,25 @@ void ChunkManager::drainLightResults() {
         Chunk* chunk = it->second.get();
 
         // 写入光照缓存
+        bool mapChanged = false;
         for (int sy = 0; sy < CHUNK_SECTION_COUNT; ++sy) {
             if (r->sectionLightData[sy]) {
                 SectionKey secKey = makeSectionKey(r->pos.x, r->pos.y, sy);
                 // try_emplace 避免 operator[] 的额外默认构造+查找
                 SectionLightCache* cache =
                     &m_lightCaches.try_emplace(secKey).first->second;
-                cache->writeRawData(r->sectionLightData[sy]->data());
-                cache->setHasLight(true);
-                m_dirtyLightSections.insert(secKey);
+                const auto& data = *r->sectionLightData[sy];
+                bool anyLit = false;
+                for (uint32_t cell : data) {
+                    if ((cell & 0x00FFFFFFu) != 0u) { anyLit = true; break; }
+                }
+                const bool hadLight = cache->hasAnyLight();
+                cache->writeRawData(data.data());
+                cache->setHasLight(anyLit);
+                if (anyLit || hadLight) m_dirtyLightSections.insert(secKey);
+                // 只有「无光 ↔ 有光」才改变 section 查找表（slot 分配）；
+                // 普通光照值变化只走 dirtyLightSections 上传数据。
+                if (anyLit != hadLight) mapChanged = true;
             }
             // 设置 per-section 光源列表（供增量更新 sourceQuery 使用）
             if (r->sectionLightSources[sy] && !r->sectionLightSources[sy]->empty()) {
@@ -1117,89 +1295,94 @@ void ChunkManager::drainLightResults() {
         }
 
         chunk->markLightBfsDone();
+        if (mapChanged) m_lightSectionMapDirty = true;
         --budget;
     }
-
-    // Task 3 结果可能创建了新的光照缓存条目，section 查找表需要重建。
-    if (budget < MAX_LIGHT_INTEGRATE_PER_FRAME) m_lightSectionMapDirty = true;
 }
 
 void ChunkManager::unloadDistantChunks() {
     if (!m_saveManager) return;
     PROFILE_SCOPE("unloadDistantChunks");
 
-    // 阶段 B：卸载判定改为"对任一玩家都不数据相关"（isDataRelevant），
-    // 而非仅本机相机。这样远程玩家正站着的 chunk（Host 看不到）不会被误卸。
+    // 分帧预算：卸载（含销毁 16 个 section 实例表 + GPU slot 释放入队）在 Debug 下
+    // 单块约 0.2ms；一次清整圈数百块会冻结几十毫秒。每帧最多约 1.5ms，未清完
+    // 标记 backlog，下一帧继续（干净区块不写盘，只释放内存）。
+    const double unloadT0 = glfwGetTime();
+    constexpr double kUnloadBudgetMs = 1.5;
     bool removedAny = false;
+    bool budgetHit = false;
 
     // --- 1. loaded chunk ---
-    std::vector<glm::ivec2> toRemove;
-    for (auto& kv : m_loadedChunks) {
-        Chunk* chunk = kv.second.get();
-        if (!chunk) continue;
-        glm::ivec2 cp = chunk->getPosition();
-        if (!isDataRelevant(cp, m_retainMargin)) {
-            if (chunk->isSaveDirty()) {
-                saveChunkToDisk(chunk);
-            }
-            toRemove.push_back(cp);
-        }
-    }
-    for (auto& cp : toRemove) {
-        ChunkKey key = chunkPosToKey(cp);
-        auto it = m_loadedChunks.find(key);
-        if (it == m_loadedChunks.end()) continue;
+    static constexpr int MOORE_OFF[8][2] = {
+        {1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {1,-1}, {-1,1}, {-1,-1}
+    };
+    for (auto it = m_loadedChunks.begin(); it != m_loadedChunks.end(); ) {
+        Chunk* chunk = it->second.get();
+        if (!chunk) { it = m_loadedChunks.erase(it); continue; }
+        const glm::ivec2 cp = chunk->getPosition();
+        if (isDataRelevant(cp, m_retainMargin)) { ++it; continue; }
 
+        if (chunk->isSaveDirty()) {
+            const double tNow = glfwGetTime();
+            if ((tNow - unloadT0) * 1000.0 >= kUnloadBudgetMs) {
+                budgetHit = true;
+                break;  // 留给下一帧，避免存盘+销毁叠加超预算
+            }
+            saveChunkToDisk(chunk);
+        }
+
+        const ChunkKey key = chunkPosToKey(cp);
         // 清理该 chunk 在 8 个邻居中的光照就绪位
-        Chunk* dying = it->second.get();
         for (int i = 0; i < 8; ++i) {
-            glm::ivec2 nbPos(cp.x + MOORE_OFFSETS[i].x, cp.y + MOORE_OFFSETS[i].y);
+            glm::ivec2 nbPos(cp.x + MOORE_OFF[i][0], cp.y + MOORE_OFF[i][1]);
             Chunk* nb = getChunk(nbPos);
             if (nb) nb->clearLightNeighborReady(Chunk::MOORE_REV[i]);
         }
-
         // 通知渲染层释放该 chunk 各 section 的 GPU slot
         for (int sy = 0; sy < Chunk::SECTION_COUNT; ++sy)
             m_releasedSectionKeys.push_back(makeSectionKey(cp.x, cp.y, sy));
 
-        // 移除光源注册 + 清理光照缓存
         unregisterChunkLightSources(cp);
-        it->second->unload();
-        m_loadedChunks.erase(it);
-        m_lightInFlight.erase(key);  // 若正在 Task 3 途中则取消（结果回来时会被 discard）
+        chunk->unload();
+        it = m_loadedChunks.erase(it);
+        m_lightInFlight.erase(key);
         removedAny = true;
         if (m_onChunkUnloaded) m_onChunkUnloaded(cp.x, cp.y);
-    }
 
-    // --- 2. block-ready chunk（阶段 B 新增：代客保管的远程玩家 chunk 也要卸载）---
-    // 跳过正在 mesh 投递中的（worker 还共享着 box，且 Task 2 结果回来要找归宿）。
-    std::vector<ChunkKey> brRemove;
-    for (auto& kv : m_blockReady) {
-        ChunkKey key = kv.first;
-        int32_t cx = static_cast<int32_t>(key >> 32);
-        int32_t cz = static_cast<int32_t>(key & 0xFFFFFFFFLL);
-        glm::ivec2 cp(cx, cz);
-        if (m_meshInFlight.count(key)) continue;       // 过渡态，正在 mesh
-        if (isDataRelevant(cp, m_retainMargin)) continue;
-        // 卸载前若被改动过（在待存盘集合）则落盘
-        if (m_blockReadyDirty.count(key)) {
-            saveBlockReadyChunkToDisk(key, kv.second.boxes);
-            m_blockReadyDirty.erase(key);
-        }
-        brRemove.push_back(key);
-    }
-    for (ChunkKey key : brRemove) {
-        int32_t cx = static_cast<int32_t>(key >> 32);
-        int32_t cz = static_cast<int32_t>(key & 0xFFFFFFFFLL);
-        // 移除光源注册 + 清理光照缓存
-        unregisterChunkLightSources(glm::ivec2(cx, cz));
-        m_blockReady.erase(key);
-        removedAny = true;
-        if (m_onChunkUnloaded) {
-            m_onChunkUnloaded(cx, cz);
+        if ((glfwGetTime() - unloadT0) * 1000.0 >= kUnloadBudgetMs) {
+            budgetHit = true;
+            break;
         }
     }
 
+    // --- 2. block-ready chunk（无 mesh，远离后直接丢弃/按需存盘）---
+    if (!budgetHit) {
+        for (auto it = m_blockReady.begin(); it != m_blockReady.end(); ) {
+            const ChunkKey key = it->first;
+            int32_t cx = static_cast<int32_t>(key >> 32);
+            int32_t cz = static_cast<int32_t>(key & 0xFFFFFFFFLL);
+            glm::ivec2 cp(cx, cz);
+            if (isDataRelevant(cp, m_retainMargin) || m_meshInFlight.count(key)) { ++it; continue; }
+            if (m_blockReadyDirty.count(key)) {
+                if ((glfwGetTime() - unloadT0) * 1000.0 >= kUnloadBudgetMs) {
+                    budgetHit = true;
+                    break;
+                }
+                saveBlockReadyChunkToDisk(key, it->second.boxes);
+                m_blockReadyDirty.erase(key);
+            }
+            unregisterChunkLightSources(glm::ivec2(cx, cz));
+            it = m_blockReady.erase(it);
+            removedAny = true;
+            if (m_onChunkUnloaded) m_onChunkUnloaded(cx, cz);
+            if ((glfwGetTime() - unloadT0) * 1000.0 >= kUnloadBudgetMs) {
+                budgetHit = true;
+                break;
+            }
+        }
+    }
+
+    m_unloadBacklog = budgetHit;
     if (removedAny) {
         m_needChunkScan = true;
         ++m_activeSetVersion;

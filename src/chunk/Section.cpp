@@ -1,9 +1,6 @@
 ﻿#include "Section.h"
 #include <algorithm>
 #include <cstring>
-#ifdef IMC_BAKED_SECTION_MESH
-#include "../render/gl/BakedGpuMesh.h"
-#endif
 
 // ── 烘焙网格辅助 ──────────────────────────────────────────────────────
 //
@@ -220,10 +217,7 @@ void Section::addFaceLocal(int x, int y, int z, BlockFace face, BlockState state
     //     orient 决定哪两个面切换到 endLayer。这样无论 orient 是 PY/PX/PZ，无论这个面在
     //     默认放置下叫什么名字，shader 都能正确选层。
     //   - 其他方块：按 face 查 type_to_texture 表（草方块顶面 grass_top、底面 dirt 等）。
-    int sideLayer = BlockFaceType::getSideLayer(type);
-    int textureLayer = (sideLayer >= 0)
-        ? sideLayer
-        : BlockFaceType::getTextureLayer({ type, face });
+    int textureLayer = BlockFaceType::getTextureLayerFast(type, face);
     uint32_t packed = InstanceData::makePacked(
         (uint8_t)x, (uint8_t)y, (uint8_t)z, face, state.orient());
 
@@ -486,6 +480,135 @@ void Section::rebuildVisibilityInternal(const Section* above, const Section* bel
     m_PosToInstanceIndex.reserve(m_PosToInstanceIndex.size() + 1024);
 
     m_dirty = true;
+}
+
+void Section::rebuildVisibilityWithNeighbors(const BlockState* aboveBlocks,
+                                             const BlockState* belowBlocks,
+                                             const BlockState* layerXP,
+                                             const BlockState* layerXN,
+                                             const BlockState* layerZP,
+                                             const BlockState* layerZN) {
+    constexpr int W = WIDTH, H = HEIGHT, D = DEPTH;
+    m_instanceData.clear();
+    m_PosToInstanceIndex.clear();
+    m_errerCount = 0;
+    m_dirtyIndices.clear();
+    m_freeSlots.clear();
+    m_fullRebuildPending = true;
+    m_dirty = true;
+
+    // 预估容量（典型地表 section 可见面远少于 4096）；尾部照旧多留 1024 供后续增量
+    m_instanceData.reserve(384 + 1024);
+    m_PosToInstanceIndex.reserve(384 + 1024);
+
+    const BlockState* self = m_box->blocks.data();
+    const BlockModelRegistry& models = BlockModelRegistry::instance();
+    const bool* occludes = BlockFaceType::occludes_by_type;
+    const int* sideLayers = BlockFaceType::side_layer_by_type;
+    auto boxIdx = [](int x, int y, int z) { return (y * D + z) * W + x; };
+    auto layerIdx = [](int a, int b) { return a * 16 + b; };  // (±X: y*16+z, ±Z: y*16+x)
+
+    auto pushFace = [&](int x, int y, int z, int f, BlockState state, BlockType type) {
+        int side = sideLayers[uint8_t(type)];
+        int layer = (side >= 0) ? side : BlockFaceType::layer_by_type_face[uint8_t(type)][f];
+        uint32_t packed = InstanceData::makePacked(
+            (uint8_t)x, (uint8_t)y, (uint8_t)z, static_cast<BlockFace>(f), state.orient());
+        int idx = static_cast<int>(m_instanceData.size());
+        m_instanceData.push_back(InstanceData(packed, (uint16_t)type, (uint16_t)layer));
+        m_PosToInstanceIndex.emplace(
+            BlockFaceLocKey{ (uint8_t)x, (uint8_t)y, (uint8_t)z, static_cast<BlockFace>(f) }, idx);
+    };
+
+    for (int z = 0; z < D; ++z) {
+        for (int y = 0; y < H; ++y) {
+            const int rowBase = (y * D + z) * W;
+            for (int x = 0; x < W; ++x) {
+                const BlockState state = self[rowBase + x];
+                const BlockType type = state.type();
+                if (type == BLOCK_AIR) continue;
+
+                if (models.isModelBlock(type)) {
+                    const ModelState* ms = models.getState(type, state.orient(), state.variant());
+                    if (!ms) continue;
+                    for (uint8_t q = 0; q < ms->quadCount; ++q) {
+                        uint32_t packed =
+                            InstanceData::makeModelPacked((uint8_t)x, (uint8_t)y, (uint8_t)z,
+                                                          ms->firstQuad + q);
+                        int idx = static_cast<int>(m_instanceData.size());
+                        m_instanceData.push_back(
+                            InstanceData(packed, (uint16_t)type, (uint16_t)q));
+                        m_PosToInstanceIndex.emplace(
+                            BlockFaceLocKey{ (uint8_t)x, (uint8_t)y, (uint8_t)z,
+                                             static_cast<BlockFace>(q) }, idx);
+                    }
+                    continue;
+                }
+
+                const BlockProperties props = GetBlockProperties(type);
+                if (!props.isTransparent && !props.isSolid) continue;
+
+                if (props.isTransparent) {
+                    // 透明方块（水/树叶等）：6 面全可见
+                    for (int f = 0; f < 6; ++f) pushFace(x, y, z, f, state, type);
+                    continue;
+                }
+
+                // 不透明实心方块：仅邻居不遮挡的面可见
+                // RIGHT (+X)
+                {
+                    BlockType nt;
+                    if (x + 1 < W) nt = self[rowBase + x + 1].type();
+                    else if (layerXP) nt = layerXP[layerIdx(y, z)].type();
+                    else nt = BLOCK_AIR;
+                    if (!occludes[uint8_t(nt)]) pushFace(x, y, z, RIGHT, state, type);
+                }
+                // LEFT (-X)
+                {
+                    BlockType nt;
+                    if (x > 0) nt = self[rowBase + x - 1].type();
+                    else if (layerXN) nt = layerXN[layerIdx(y, z)].type();
+                    else nt = BLOCK_AIR;
+                    if (!occludes[uint8_t(nt)]) pushFace(x, y, z, LEFT, state, type);
+                }
+                // FRONT (+Z)
+                {
+                    BlockType nt;
+                    if (z + 1 < D) nt = self[boxIdx(x, y, z + 1)].type();
+                    else if (layerZP) nt = layerZP[layerIdx(y, x)].type();
+                    else nt = BLOCK_AIR;
+                    if (!occludes[uint8_t(nt)]) pushFace(x, y, z, FRONT, state, type);
+                }
+                // BACK (-Z)
+                {
+                    BlockType nt;
+                    if (z > 0) nt = self[boxIdx(x, y, z - 1)].type();
+                    else if (layerZN) nt = layerZN[layerIdx(y, x)].type();
+                    else nt = BLOCK_AIR;
+                    if (!occludes[uint8_t(nt)]) pushFace(x, y, z, BACK, state, type);
+                }
+                // UP (+Y)
+                {
+                    BlockType nt;
+                    if (y + 1 < H) nt = self[boxIdx(x, y + 1, z)].type();
+                    else if (aboveBlocks) nt = aboveBlocks[boxIdx(x, 0, z)].type();
+                    else nt = BLOCK_AIR;
+                    if (!occludes[uint8_t(nt)]) pushFace(x, y, z, UP, state, type);
+                }
+                // DOWN (-Y)
+                {
+                    BlockType nt;
+                    if (y > 0) nt = self[boxIdx(x, y - 1, z)].type();
+                    else if (belowBlocks) nt = belowBlocks[boxIdx(x, H - 1, z)].type();
+                    else nt = BLOCK_AIR;
+                    if (!occludes[uint8_t(nt)]) pushFace(x, y, z, DOWN, state, type);
+                }
+            }
+        }
+    }
+
+    // 尾部追加 1024 预留（后续跨边界/增量面用），并在 insertInstance 快速追加时避免频繁扩容
+    m_instanceData.reserve(m_instanceData.size() + 1024);
+    m_PosToInstanceIndex.reserve(m_PosToInstanceIndex.size() + 1024);
 }
 
 void Section::notifyGpuSlotReleased() {

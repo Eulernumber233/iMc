@@ -60,7 +60,7 @@ python tools/harness/imc_harness.py run --case wall_stripe
 `final/shadowvis/lighting/depth`，做 8 帧时序，并断言：
 
 - `fps_min >= 100`
-- 不黑屏、无 GL 错误
+- 不黑屏、无 Vulkan Validation 错误
 - `max_temporal_std <= 30`
 
 也可以手动指定 seed/world：
