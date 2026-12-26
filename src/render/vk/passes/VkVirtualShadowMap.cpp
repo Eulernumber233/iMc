@@ -1984,16 +1984,19 @@ void VkVirtualShadowMap::recordPageDepth(VkCommandBuffer cmd, uint32_t frameSlot
 }
 
 void VkVirtualShadowMap::recordVisibility(VkCommandBuffer cmd, uint32_t frameSlot,
-                                          VkImage outVisImage, VkImageView outVisView) {
+                                          VkImage outVisImage, VkImageView outVisView,
+                                          VkExtent2D outExtent) {
     if (!m_initialized || m_visPipeline == VK_NULL_HANDLE) return;
     if (frameSlot >= kFrameOverlap) return;
     SlotData& s = m_slots[frameSlot];
 
     const RuntimeConfig& rc = RuntimeConfig::get();
-    const bool useHalf = rc.vsmVisibilityHalfRes && s.visHalf.valid();
-    const VkImage targetImage = useHalf ? s.visHalf.image() : outVisImage;
-    const VkImageView targetView = useHalf ? s.visHalf.view() : outVisView;
-    const VkExtent2D targetExtent = useHalf ? s.visHalf.extent() : m_extent;
+    // outVisImage 现在由 VkShadowPass 提供（已经是半分辨率可见度目标），
+    // 不再需要 VSM 内部再降一次分辨率 + blit；直接渲染到 outVisImage。
+    const bool useHalf = false;
+    const VkImage targetImage = outVisImage;
+    const VkImageView targetView = outVisView;
+    const VkExtent2D targetExtent = outExtent;
 
     cmdBeginLabel(cmd, "VsmVisibility");
 
@@ -2073,7 +2076,7 @@ void VkVirtualShadowMap::recordVisibility(VkCommandBuffer cmd, uint32_t frameSlo
         blit.dstSubresource.baseArrayLayer = 0;
         blit.dstSubresource.layerCount = 1;
         blit.dstOffsets[0] = { 0, 0, 0 };
-        blit.dstOffsets[1] = { (int32_t)m_extent.width, (int32_t)m_extent.height, 1 };
+        blit.dstOffsets[1] = { (int32_t)outExtent.width, (int32_t)outExtent.height, 1 };
         vkCmdBlitImage(cmd, targetImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        outVisImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                        VK_FILTER_LINEAR);

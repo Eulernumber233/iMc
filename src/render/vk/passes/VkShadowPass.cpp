@@ -140,7 +140,8 @@ bool VkShadowPass::initialize(VkUploadManager* uploadManager, VkExtent2D extent,
 
         m_initialized = true;
         std::cout << "[Vulkan] VkShadowPass 初始化完成（CSM " << m_csmSize << "x" << m_csmSize
-                  << " x " << kCascadeCount << " 级联 + PCSS 时域累积）" << std::endl;
+                  << " x " << kCascadeCount << " 级联 + 半分辨率 PCSS 时域累积 "
+                  << m_extent.width << "x" << m_extent.height << "）" << std::endl;
         return true;
     } while (false);
 
@@ -205,6 +206,7 @@ void VkShadowPass::shutdown() {
     m_allocator = DescriptorAllocator{};
     m_uploadManager = nullptr;
     m_extent = { 0, 0 };
+    m_fullExtent = { 0, 0 };
     m_blueNoiseView = VK_NULL_HANDLE;
     m_blueNoiseSampler = VK_NULL_HANDLE;
     m_accumCurrIdx = 0;
@@ -331,10 +333,14 @@ void VkShadowPass::destroyCsmDepth() {
 }
 
 bool VkShadowPass::createScreenTargets(VkExtent2D extent, std::string* err) {
-    m_extent = extent;
+    // 可见度 + 时域累积改为半分辨率（PCSS 软阴影低频，可用双边上/双线性采样）；
+    // m_extent 保存可见度目标尺寸（= 全分辨率的一半），深度/运动量仍按全分辨率。
+    m_fullExtent = extent;
+    m_extent = VkExtent2D{ (std::max)(1u, extent.width / 2u),
+                           (std::max)(1u, extent.height / 2u) };
     for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
         SlotData& s = m_slots[slot];
-        if (!s.visCurr.create(VK_FORMAT_R8_UNORM, extent,
+        if (!s.visCurr.create(VK_FORMAT_R8_UNORM, m_extent,
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -345,7 +351,7 @@ bool VkShadowPass::createScreenTargets(VkExtent2D extent, std::string* err) {
         }
     }
     for (int i = 0; i < 2; ++i) {
-        if (!m_accum[i].create(VK_FORMAT_R8_UNORM, extent,
+        if (!m_accum[i].create(VK_FORMAT_R8_UNORM, m_extent,
                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, 0,
                                VK_IMAGE_LAYOUT_UNDEFINED, true, err)) {
@@ -689,7 +695,7 @@ void VkShadowPass::beginFrame(uint32_t frameSlot, const glm::mat4& camView,
     if (temporal && m_accumValid) {
         instantMotion = estimateGlobalMotionPixels(
             m_prevViewProj, unjitteredViewProj,
-            static_cast<float>(m_extent.width), static_cast<float>(m_extent.height));
+            static_cast<float>(m_fullExtent.width), static_cast<float>(m_fullExtent.height));
     }
     if (!temporal) {
         m_motionEnergy = 0.0f;
@@ -700,8 +706,8 @@ void VkShadowPass::beginFrame(uint32_t frameSlot, const glm::mat4& camView,
     ShadowAccumUniforms au{};
     au.invViewProj = glm::inverse(unjitteredViewProj);
     au.prevViewProj = m_prevViewProj;
-    au.screenSize = glm::vec4(static_cast<float>(m_extent.width),
-                              static_cast<float>(m_extent.height),
+    au.screenSize = glm::vec4(static_cast<float>(m_fullExtent.width),
+                              static_cast<float>(m_fullExtent.height),
                               (temporal && m_accumValid) ? static_cast<float>(frameIndex) : 0.0f,
                               m_motionEnergy);
     writeUbo(s.accumUbo, &au, sizeof(au));

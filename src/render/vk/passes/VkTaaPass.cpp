@@ -286,7 +286,8 @@ bool VkTaaPass::createPipelines(std::string* err) {
         GraphicsPipelineDesc desc;
         desc.layout = m_taaLayout.pipelineLayout;
         desc.shaders = { &m_taaVert, &m_taaFrag };
-        desc.colorFormats = { kCompositeFormat };
+        // MRT：attachment0 = 交换链（直接上屏），attachment1 = RGBA16F 历史
+        desc.colorFormats = { m_swapchainFormat, kCompositeFormat };
         desc.depthFormat = VK_FORMAT_UNDEFINED;
         desc.cullMode = VK_CULL_MODE_NONE;
         desc.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
@@ -459,8 +460,10 @@ void VkTaaPass::recordCompositeToSwapchain(VkCommandBuffer cmd, uint32_t frameSl
                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                     VK_ACCESS_2_SHADER_READ_BIT);
 
-    // 1) TAA resolve：composite + 上一帧历史 + 深度 → 本帧历史
-    if (s.temporal && m_taaPipeline != VK_NULL_HANDLE && m_history[s.currIdx].valid()) {
+    // 1) TAA resolve：一次渲染同时写交换链 + 历史（MRT），省掉独立 swapchain_copy pass
+    const bool runTaa = s.temporal && m_taaPipeline != VK_NULL_HANDLE &&
+                        m_history[s.currIdx].valid();
+    if (runTaa) {
         GpuImage& dst = m_history[s.currIdx];
         cmdImageBarrier(cmd, dst.image(), VK_IMAGE_ASPECT_COLOR_BIT,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -469,38 +472,48 @@ void VkTaaPass::recordCompositeToSwapchain(VkCommandBuffer cmd, uint32_t frameSl
                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
                             VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
+        cmdTransitionToColorAttachment(cmd, swapImage, VK_IMAGE_LAYOUT_UNDEFINED);
 
-        VkRenderingAttachmentInfo att{};
-        att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        att.imageView = dst.view();
-        att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        att.clearValue.color.float32[0] = 0.0f;
-        att.clearValue.color.float32[1] = 0.0f;
-        att.clearValue.color.float32[2] = 0.0f;
-        att.clearValue.color.float32[3] = 1.0f;
+        VkRenderingAttachmentInfo atts[2]{};
+        atts[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        atts[0].imageView = swapView;
+        atts[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        atts[0].clearValue.color.float32[0] = 0.0f;
+        atts[0].clearValue.color.float32[1] = 0.0f;
+        atts[0].clearValue.color.float32[2] = 0.0f;
+        atts[0].clearValue.color.float32[3] = 1.0f;
+        atts[1].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        atts[1].imageView = dst.view();
+        atts[1].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        atts[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        atts[1].clearValue.color.float32[0] = 0.0f;
+        atts[1].clearValue.color.float32[1] = 0.0f;
+        atts[1].clearValue.color.float32[2] = 0.0f;
+        atts[1].clearValue.color.float32[3] = 1.0f;
 
         VkRenderingInfo info{};
         info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
         info.renderArea.offset = { 0, 0 };
-        info.renderArea.extent = m_extent;
+        info.renderArea.extent = swapExtent;
         info.layerCount = 1;
-        info.colorAttachmentCount = 1;
-        info.pColorAttachments = &att;
+        info.colorAttachmentCount = 2;
+        info.pColorAttachments = atts;
         vkCmdBeginRendering(cmd, &info);
 
         VkViewport vp{};
         vp.x = 0.0f;
         vp.y = 0.0f;
-        vp.width = static_cast<float>(m_extent.width);
-        vp.height = static_cast<float>(m_extent.height);
+        vp.width = static_cast<float>(swapExtent.width);
+        vp.height = static_cast<float>(swapExtent.height);
         vp.minDepth = 0.0f;
         vp.maxDepth = 1.0f;
         vkCmdSetViewport(cmd, 0, 1, &vp);
         VkRect2D sc{};
         sc.offset = { 0, 0 };
-        sc.extent = m_extent;
+        sc.extent = swapExtent;
         vkCmdSetScissor(cmd, 0, 1, &sc);
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaPipeline);
@@ -512,6 +525,7 @@ void VkTaaPass::recordCompositeToSwapchain(VkCommandBuffer cmd, uint32_t frameSl
         vkCmdEndRendering(cmd);
 
         cmdColorAttachmentToShaderRead(cmd, dst.image());
+        return;  // 交换链图像已是 COLOR_ATTACHMENT_OPTIMAL（已含最终画面）
     }
 
     // 2) 最终拷贝到交换链图像（TAA 开启 → 历史；关闭 → composite）

@@ -11,7 +11,10 @@
 //     0 = currColor（本帧合成色 RGBA16F）、1 = history（上一帧历史 RGBA16F）、2 = depthTex。
 
 layout(location = 0) in vec2 vUV;
+// 双输出：location 0 → 交换链（直接上屏，省掉独立 swapchain_copy 全屏 pass）；
+//        location 1 → RGBA16F TAA 历史缓冲（ping-pong）
 layout(location = 0) out vec4 FragColor;
+layout(location = 1) out vec4 FragHistory;
 
 layout(std140, set = 0, binding = 0) uniform TaaUniforms {
     mat4 invViewProj;     // 当前帧未抖动 (proj*view) 的逆 → 屏幕+深度反算世界坐标
@@ -89,6 +92,7 @@ void main() {
     // 历史无效 / 首帧：直接输出当前帧
     if (frameIndex == 0) {
         FragColor = vec4(curr, 1.0);
+        FragHistory = FragColor;
         return;
     }
 
@@ -102,6 +106,7 @@ void main() {
     vec4 prevClip = u.prevViewProj * vec4(worldPos, 1.0);
     if (prevClip.w <= 1e-6) {
         FragColor = vec4(curr, 1.0);
+        FragHistory = FragColor;
         return;
     }
     vec2 prevUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
@@ -109,6 +114,7 @@ void main() {
     // 上一帧不可见（越界）：无历史可用
     if (any(lessThan(prevUV, vec2(0.0))) || any(greaterThan(prevUV, vec2(1.0)))) {
         FragColor = vec4(curr, 1.0);
+        FragHistory = FragColor;
         return;
     }
 
@@ -151,4 +157,5 @@ void main() {
     vec3 result = mix(hist, curr, alpha);
 
     FragColor = vec4(result, 1.0);
+    FragHistory = FragColor;
 }

@@ -307,13 +307,16 @@ int selectLayer(float dist) {
 }
 
 void main() {
-    float depth = texture(gDepth, vUV).r;
+    // 可见度目标为半分辨率：对齐到实际采样的全分辨率 G-Buffer 纹素中心
+    const vec2 fullSize = vec2(textureSize(gDepth, 0));
+    const vec2 uvFull = (floor(vUV * fullSize) + 0.5) / fullSize;
+    float depth = texture(gDepth, uvFull).r;
     if (depth >= 1.0) { FragColor = 1.0; return; }
     float sunIntensity = u.sunShineDirIntensity.w;
     if (sunIntensity <= 0.001) { FragColor = 1.0; return; }
 
-    vec3 worldPos = worldPosFromDepth(vUV, depth);
-    vec3 N = normalize(texture(gNormal, vUV).xyz);
+    vec3 worldPos = worldPosFromDepth(uvFull, depth);
+    vec3 N = normalize(texture(gNormal, uvFull).xyz);
     vec3 L = normalize(-u.sunShineDirIntensity.xyz);
     float NdotL = max(dot(N, L), 0.0);
     if (NdotL <= 0.0) { FragColor = 0.0; return; }

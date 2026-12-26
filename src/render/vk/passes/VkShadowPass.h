@@ -84,7 +84,9 @@ public:
     VkImageView lightingInputView(uint32_t frameSlot) const {
         return m_slots[frameSlot].lightingView;
     }
-    // 测试台 capturePassToPPM("shadowvis")：单帧可见度（与 GL m_shadowVisCurr 一致）。
+    // 可见度/累积目标为半分辨率（配合全分辨率 G-Buffer 深度做对齐采样）
+    VkExtent2D visibilityExtent() const { return m_extent; }
+    // 测试台 capturePassToPPM("shadowvis")：单帧可见度（半分辨率）。
     GpuImage& visibilityImage(uint32_t frameSlot) { return m_slots[frameSlot].visCurr; }
     VkImageView visibilityView(uint32_t frameSlot) const {
         return m_slots[frameSlot].visCurr.view();
@@ -158,7 +160,8 @@ private:
 
     bool m_initialized = false;
     VkUploadManager* m_uploadManager = nullptr;
-    VkExtent2D m_extent{ 0, 0 };
+    VkExtent2D m_extent{ 0, 0 };       // 可见度/累积目标尺寸（半分辨率）
+    VkExtent2D m_fullExtent{ 0, 0 };   // 全分辨率屏幕尺寸
     VkImageView m_blueNoiseView = VK_NULL_HANDLE;
     VkSampler m_blueNoiseSampler = VK_NULL_HANDLE;
 

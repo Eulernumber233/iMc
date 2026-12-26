@@ -136,8 +136,9 @@ bool VkAoPass::initialize(VkUploadManager* uploadManager, VkExtent2D extent, std
                       "Pipeline_AoBlur");
 
         m_initialized = true;
-        std::cout << "[Vulkan] VkAoPass 初始化完成（HBAO + 时域累积 + 模糊，"
-                  << extent.width << "x" << extent.height << "）" << std::endl;
+        std::cout << "[Vulkan] VkAoPass 初始化完成（半分辨率 HBAO + 时域累积 + 模糊，"
+                  << (extent.width / 2) << "x" << (extent.height / 2)
+                  << " @ " << extent.width << "x" << extent.height << "）" << std::endl;
         return true;
     } while (false);
 
@@ -414,17 +415,21 @@ bool VkAoPass::createBlueNoise(std::string* err) {
 }
 
 bool VkAoPass::createTargets(VkExtent2D extent, std::string* err) {
-    m_extent = extent;
-    // R16F：与 GL 的 HBAO / 累积 / 模糊目标格式一致
+    m_fullExtent = extent;
+    const VkExtent2D aoExtent{ (std::max)(1u, extent.width / 2u),
+                               (std::max)(1u, extent.height / 2u) };
+    m_extent = aoExtent;
+    // HBAO / 累积目标 RG16F（R=AO，G=天空标志，避免累积阶段再做 9 次深度采样）；
+    // 模糊输出 R16F（延迟光照只读 R 通道）。全部半分辨率。
     for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
         SlotData& s = m_slots[slot];
-        if (!s.hbao.create(VK_FORMAT_R16_SFLOAT, extent,
+        if (!s.hbao.create(VK_FORMAT_R16G16_SFLOAT, aoExtent,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                VK_IMAGE_USAGE_SAMPLED_BIT |
                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                            VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, 0,
                            VK_IMAGE_LAYOUT_UNDEFINED, true, err) ||
-            !s.blur.create(VK_FORMAT_R16_SFLOAT, extent,
+            !s.blur.create(VK_FORMAT_R16_SFLOAT, aoExtent,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                VK_IMAGE_USAGE_SAMPLED_BIT |
                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
@@ -435,7 +440,7 @@ bool VkAoPass::createTargets(VkExtent2D extent, std::string* err) {
         }
     }
     for (int i = 0; i < 2; ++i) {
-        if (!m_accum[i].create(VK_FORMAT_R16_SFLOAT, extent,
+        if (!m_accum[i].create(VK_FORMAT_R16G16_SFLOAT, aoExtent,
                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                    VK_IMAGE_USAGE_SAMPLED_BIT,
                                VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, 0,
@@ -479,11 +484,12 @@ void VkAoPass::destroyTargets() {
 bool VkAoPass::createPipelines(std::string* err) {
     destroyPipelines();
 
-    auto makeDesc = [](VkPipelineLayout layout, std::vector<const ShaderModule*> shaders) {
+    auto makeDesc = [](VkPipelineLayout layout, std::vector<const ShaderModule*> shaders,
+                       VkFormat format) {
         GraphicsPipelineDesc desc;
         desc.layout = layout;
         desc.shaders = std::move(shaders);
-        desc.colorFormats = { VK_FORMAT_R16_SFLOAT };
+        desc.colorFormats = { format };
         desc.depthFormat = VK_FORMAT_UNDEFINED;
         desc.cullMode = VK_CULL_MODE_NONE;
         desc.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
@@ -494,17 +500,20 @@ bool VkAoPass::createPipelines(std::string* err) {
     };
 
     m_hbaoPipeline = createGraphicsPipeline(
-        device(), makeDesc(m_hbaoLayout.pipelineLayout, { &m_hbaoVert, &m_hbaoFrag }),
+        device(), makeDesc(m_hbaoLayout.pipelineLayout, { &m_hbaoVert, &m_hbaoFrag },
+                           VK_FORMAT_R16G16_SFLOAT),
         VK_NULL_HANDLE, err);
     if (m_hbaoPipeline == VK_NULL_HANDLE) { destroyPipelines(); return false; }
 
     m_accumPipeline = createGraphicsPipeline(
-        device(), makeDesc(m_accumLayout.pipelineLayout, { &m_hbaoVert, &m_accumFrag }),
+        device(), makeDesc(m_accumLayout.pipelineLayout, { &m_hbaoVert, &m_accumFrag },
+                           VK_FORMAT_R16G16_SFLOAT),
         VK_NULL_HANDLE, err);
     if (m_accumPipeline == VK_NULL_HANDLE) { destroyPipelines(); return false; }
 
     m_blurPipeline = createGraphicsPipeline(
-        device(), makeDesc(m_blurLayout.pipelineLayout, { &m_blurVert, &m_blurFrag }),
+        device(), makeDesc(m_blurLayout.pipelineLayout, { &m_blurVert, &m_blurFrag },
+                           VK_FORMAT_R16_SFLOAT),
         VK_NULL_HANDLE, err);
     if (m_blurPipeline == VK_NULL_HANDLE) { destroyPipelines(); return false; }
     return true;
@@ -650,7 +659,7 @@ void VkAoPass::beginFrame(uint32_t frameSlot, const glm::mat4& view,
     hu.view = view;
     hu.projection = geoProjection;
     hu.invProjection = glm::inverse(geoProjection);
-    hu.screenSize = glm::vec4((float)m_extent.width, (float)m_extent.height, 0.0f, 0.0f);
+    hu.screenSize = glm::vec4((float)m_fullExtent.width, (float)m_fullExtent.height, 0.0f, 0.0f);
     hu.aoParams = glm::vec4(rc.aoRadius, rc.aoIntensity, rc.aoBias, 0.0f);
     // 关闭时域时冻结蓝噪声帧号（恒 0），保证确定性截帧/无时域闪噪
     hu.intParams = glm::ivec4(rc.aoDirections, rc.aoSteps, kBlueNoiseSize,
@@ -661,7 +670,7 @@ void VkAoPass::beginFrame(uint32_t frameSlot, const glm::mat4& view,
     if (temporal && m_accumValid) {
         instantMotion = estimateGlobalMotionPixels(
             m_prevViewProj, unjitteredViewProj,
-            static_cast<float>(m_extent.width), static_cast<float>(m_extent.height));
+            static_cast<float>(m_fullExtent.width), static_cast<float>(m_fullExtent.height));
     }
     if (!temporal) {
         m_motionEnergy = 0.0f;
@@ -672,7 +681,7 @@ void VkAoPass::beginFrame(uint32_t frameSlot, const glm::mat4& view,
     AoAccumUniforms au{};
     au.invViewProj = glm::inverse(unjitteredViewProj);
     au.prevViewProj = m_prevViewProj;
-    au.screenSize = glm::vec4((float)m_extent.width, (float)m_extent.height,
+    au.screenSize = glm::vec4((float)m_fullExtent.width, (float)m_fullExtent.height,
                               (temporal && m_accumValid) ? (float)frameIndex : 0.0f,
                               m_motionEnergy);
     writeUbo(s.accumUbo, &au, sizeof(au));

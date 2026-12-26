@@ -7,7 +7,8 @@
 //   - 屏幕 UV 与 gl_FragCoord 均以左上角为 (0,0)。
 
 layout(location = 0) in vec2 vUV;
-layout(location = 0) out float FragColor;
+// R = AO，G = 天空标志（1=天空，供累积/模糊阶段跳过深度采样与大面积空转）
+layout(location = 0) out vec2 FragColor;
 
 layout(std140, set = 0, binding = 0) uniform HbaoUniforms {
     mat4 view;
@@ -37,11 +38,15 @@ float blueNoise(vec2 fragCoord) {
 }
 
 void main() {
-    float depth = texture(gDepth, vUV).r;
-    if (depth >= 1.0) { FragColor = 1.0; return; }   // 天空：无遮挡
+    // AO 目标为半分辨率：把半像素中心对齐到实际采样的全分辨率 G-Buffer 纹素中心，
+    // 避免半像素偏移导致深度/法线错位（VSM 半分辨率曾踩过同类问题）。
+    const vec2 fullSize = vec2(textureSize(gDepth, 0));
+    const vec2 uvFull = (floor(vUV * fullSize) + 0.5) / fullSize;
+    float depth = texture(gDepth, uvFull).r;
+    if (depth >= 1.0) { FragColor = vec2(1.0, 1.0); return; }   // 天空：无遮挡
 
-    vec3 P = viewPosFromDepth(vUV, depth);                      // 视图空间位置
-    vec3 N = normalize(mat3(u.view) * texture(gNormal, vUV).rgb); // 视图空间法线
+    vec3 P = viewPosFromDepth(uvFull, depth);                      // 视图空间位置
+    vec3 N = normalize(mat3(u.view) * texture(gNormal, uvFull).rgb); // 视图空间法线
 
     float uRadius = u.aoParams.x;
     float uIntensity = u.aoParams.y;
@@ -50,7 +55,10 @@ void main() {
 
     // 采样半径随距离透视缩放：把世界半径换算成屏幕 UV 半径
     float radiusUV = uRadius * abs(u.projection[0][0]) / max(-P.z, 1e-3) * 0.5;
-    if (radiusUV < 1.0 / u.screenSize.x) { FragColor = 1.0; return; }
+    // 屏幕空间半径过小（远处/亚像素 AO 看不出效果）直接跳过 48 次采样
+    if (radiusUV < 1.0 / u.screenSize.x || radiusUV * fullSize.x < 2.0) {
+        FragColor = vec2(1.0, 0.0); return;
+    }
 
     // 蓝噪声：方向起始角抖动（空间去相关）+ 帧序号黄金角旋转（时域去相关）
     float noise = blueNoise(gl_FragCoord.xy);
@@ -59,7 +67,10 @@ void main() {
     float stepJitter = fract(noise + frameIndex * 0.61803399);
 
     int DIRS = max(u.intParams.x, 1);
+    // 步数随屏幕半径自适应：半径很小（~2~4px）时 6 步足够，减少远处无效采样
     int STEPS = max(u.intParams.y, 1);
+    if (radiusUV * fullSize.x < 4.0) STEPS = min(STEPS, 3);
+    else if (radiusUV * fullSize.x < 8.0) STEPS = min(STEPS, 4);
     float angleStep = TAU / float(DIRS);
 
     float occlusion = 0.0;
@@ -74,14 +85,14 @@ void main() {
 
         for (int s = 1; s <= STEPS; ++s) {
             float t = (float(s) - 1.0 + stepJitter) / float(STEPS);
-            vec2 sampleUV = vUV + dir * t * radiusUV;
+            vec2 sampleUV = uvFull + dir * t * radiusUV;
             if (any(lessThan(sampleUV, vec2(0.0))) || any(greaterThan(sampleUV, vec2(1.0))))
                 break;
-
-            float sd = texture(gDepth, sampleUV).r;
+            vec2 sUV = (floor(sampleUV * fullSize) + 0.5) / fullSize;  // 对齐到实际采样纹素中心
+            float sd = texture(gDepth, sUV).r;
             if (sd >= 1.0) continue;                 // 天空，不构成遮挡
 
-            vec3 S = viewPosFromDepth(sampleUV, sd);
+            vec3 S = viewPosFromDepth(sUV, sd);
             vec3 H = S - P;
             float dist = length(H);
             if (dist < 1e-4) continue;
@@ -101,5 +112,5 @@ void main() {
 
     occlusion /= float(DIRS);
     float ao = pow(clamp(1.0 - occlusion, 0.0, 1.0), uIntensity);
-    FragColor = ao;
+    FragColor = vec2(ao, 0.0);
 }

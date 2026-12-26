@@ -174,12 +174,16 @@ float ShadowVisibility(vec3 worldPos, vec3 normal, vec3 lightDir, vec2 screenUV)
 }
 
 void main() {
-    float depth = texture(gDepth, vUV).r;
+    // 可见度目标为半分辨率：把半像素中心对齐到实际采样的全分辨率 G-Buffer 纹素中心，
+    // 保证深度/法线与重建世界坐标来自同一像素。
+    const vec2 fullSize = vec2(textureSize(gDepth, 0));
+    const vec2 uvFull = (floor(vUV * fullSize) + 0.5) / fullSize;
+    float depth = texture(gDepth, uvFull).r;
     if (depth >= 1.0) { FragColor = 1.0; return; }          // 天空
     if (u.sunShineDirIntensity.w <= 0.001) { FragColor = 1.0; return; } // 夜晚
 
-    vec3 worldPos = worldPosFromDepth(vUV, depth);
-    vec3 normal = normalize(texture(gNormal, vUV).xyz);
+    vec3 worldPos = worldPosFromDepth(uvFull, depth);
+    vec3 normal = normalize(texture(gNormal, uvFull).xyz);
     vec3 dirLightDir = normalize(-u.sunShineDirIntensity.xyz);
     FragColor = ShadowVisibility(worldPos, normal, dirLightDir, gl_FragCoord.xy);
 }

@@ -31,13 +31,12 @@
 namespace render::vk {
 namespace {
 
-constexpr uint32_t kGBufferColorCount = 4;
-// G-Buffer 颜色附件格式，与 OpenGL GlRenderSystem::createGBuffer 保持一致
+constexpr uint32_t kGBufferColorCount = 3;
+// G-Buffer 颜色附件格式（已移除 gPosition：世界坐标统一由深度重建）
 const VkFormat kGBufferColorFormats[kGBufferColorCount] = {
-    VK_FORMAT_R16G16B16A16_SFLOAT, // location 0: gPosition
-    VK_FORMAT_R16G16B16A16_SFLOAT, // location 1: gNormal
-    VK_FORMAT_R8G8B8A8_UNORM,      // location 2: gAlbedo
-    VK_FORMAT_R8G8B8A8_UNORM,      // location 3: gProperties
+    VK_FORMAT_R16G16B16A16_SFLOAT, // location 0: gNormal
+    VK_FORMAT_R8G8B8A8_UNORM,      // location 1: gAlbedo
+    VK_FORMAT_R8G8B8A8_UNORM,      // location 2: gProperties
 };
 constexpr VkFormat kGBufferDepthFormat = VK_FORMAT_D32_SFLOAT;
 
@@ -256,7 +255,7 @@ bool VkRenderSystem::initialize(GLFWwindow* window, std::string* err) {
         if (!m_aoPass.initialize(&m_uploadManager, m_swapchain.extent(), err)) break;
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_aoPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
-                                         m_gBuffer[slot].color[1].view());
+                                         m_gBuffer[slot].color[0].view());
         }
 
         // 阴影管线（Step 6.1）：CSM 深度 + PCSS 可见度 + 时域累积（与 AO 共用蓝噪声）
@@ -267,7 +266,7 @@ bool VkRenderSystem::initialize(GLFWwindow* window, std::string* err) {
         }
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_shadowPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
-                                             m_gBuffer[slot].color[1].view());
+                                             m_gBuffer[slot].color[0].view());
         }
 
         // VSM 虚拟阴影（Step 6.2）：GPU 页标记 + 逐页深度 + PCSS 可见度
@@ -277,7 +276,7 @@ bool VkRenderSystem::initialize(GLFWwindow* window, std::string* err) {
         }
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_vsm.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
-                                      m_gBuffer[slot].color[1].view());
+                                      m_gBuffer[slot].color[0].view());
         }
 #if IMC_SHADOW_VSM && IMC_TEST_HARNESS
         m_shadowDebugCtx.runtime = &RuntimeConfig::getMutable();
@@ -519,7 +518,7 @@ void VkRenderSystem::destroyFrameData() {
 bool VkRenderSystem::createGBufferTargets(std::string* err) {
     const VkExtent2D extent = m_swapchain.extent();
     static const char* kColorNames[kGBufferColorCount] = {
-        "GBuffer_Position", "GBuffer_Normal", "GBuffer_Albedo", "GBuffer_Properties"
+        "GBuffer_Normal", "GBuffer_Albedo", "GBuffer_Properties"
     };
 
     for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
@@ -784,12 +783,13 @@ bool VkRenderSystem::updateLightingDescriptorSets(std::string* err) {
                 (m_shadowPass.isInitialized() && m_shadowPass.lightingInputView(slot) != VK_NULL_HANDLE)
                     ? m_shadowPass.lightingInputView(slot) : m_fallbackWhite.view();
             VkImageView views[6] = {
-                gb.depth.view(), gb.color[1].view(), gb.color[2].view(),
-                gb.color[3].view(), aoView, shadowView
+                gb.depth.view(), gb.color[0].view(), gb.color[1].view(),
+                gb.color[2].view(), aoView, shadowView
             };
             VkDescriptorImageInfo imageInfos[6]{};
             for (uint32_t i = 0; i < 6; ++i) {
-                imageInfos[i].sampler = (i == 5 && m_linearClampSampler != VK_NULL_HANDLE)
+                // aoTex(4) 与 shadowVisibility(5) 用 LINEAR 采样（低分辨率目标上采样）
+                imageInfos[i].sampler = ((i == 4 || i == 5) && m_linearClampSampler != VK_NULL_HANDLE)
                     ? m_linearClampSampler : m_gBufferSampler;
                 imageInfos[i].imageView = views[i];
                 imageInfos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -890,21 +890,21 @@ bool VkRenderSystem::recreateSwapchain(std::string* err) {
         if (!m_aoPass.resize(m_swapchain.extent(), err)) return false;
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_aoPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
-                                         m_gBuffer[slot].color[1].view());
+                                         m_gBuffer[slot].color[0].view());
         }
     }
     if (m_shadowPass.isInitialized()) {
         if (!m_shadowPass.resize(m_swapchain.extent(), err)) return false;
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_shadowPass.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
-                                             m_gBuffer[slot].color[1].view());
+                                             m_gBuffer[slot].color[0].view());
         }
     }
     if (m_vsm.isInitialized()) {
         if (!m_vsm.resize(m_swapchain.extent(), err)) return false;
         for (uint32_t slot = 0; slot < kFrameOverlap; ++slot) {
             m_vsm.updateGBufferInputs(slot, m_gBuffer[slot].depth.view(),
-                                      m_gBuffer[slot].color[1].view());
+                                      m_gBuffer[slot].color[0].view());
         }
     }
     if (m_taaPass.isInitialized()) {
@@ -1049,7 +1049,8 @@ void VkRenderSystem::recordFrame(VkCommandBuffer cmd, uint32_t imageIndex, uint3
         m_vsm.recordPageDepth(cmd, frameSlot, m_chunkRenderer);
         m_vsm.recordVisibility(cmd, frameSlot,
                                m_shadowPass.visibilityImageView(frameSlot),
-                               m_shadowPass.visibilityView(frameSlot));
+                               m_shadowPass.visibilityView(frameSlot),
+                               m_shadowPass.visibilityExtent());
         cmdEndLabel(cmd);
         gpuStamp(4);
 
@@ -2543,7 +2544,7 @@ bool VkRenderSystem::capturePassToPPM(const std::string& pass, const std::string
             setError(err, "Vulkan 阴影可见度目标不可用");
             return false;
         }
-        return readbackR8ToPPM(vis.image(), m_swapchain.extent(), path, err);
+        return readbackR8ToPPM(vis.image(), m_shadowPass.visibilityExtent(), path, err);
     }
     if (pass == "lighting") {
         if (!m_hasRenderedFrame || !m_lightingSnapshot[m_lastRenderedSlot].valid() ||
@@ -2556,12 +2557,16 @@ bool VkRenderSystem::capturePassToPPM(const std::string& pass, const std::string
                                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, path, err);
     }
-    if (pass == "position" || pass == "normal") {
+    if (pass == "position") {
+        setError(err, "Position 附件已移除，位置统一由深度重建（请读回 depth）");
+        return false;
+    }
+    if (pass == "normal") {
         if (!m_hasRenderedFrame) {
             setError(err, "Vulkan 尚无已渲染帧可读回 G-Buffer");
             return false;
         }
-        const uint32_t idx = (pass == "position") ? 0u : 1u;
+        const uint32_t idx = 0u;
         GpuImage& img = m_gBuffer[m_lastRenderedSlot].color[idx];
         if (!img.valid()) {
             setError(err, "Vulkan G-Buffer 目标不可用");
@@ -2576,7 +2581,7 @@ bool VkRenderSystem::capturePassToPPM(const std::string& pass, const std::string
             setError(err, "Vulkan 尚无已渲染帧可读回 G-Buffer");
             return false;
         }
-        const uint32_t idx = (pass == "albedo") ? 2u : 3u;
+        const uint32_t idx = (pass == "albedo") ? 1u : 2u;
         GpuImage& img = m_gBuffer[m_lastRenderedSlot].color[idx];
         if (!img.valid()) {
             setError(err, "Vulkan G-Buffer 目标不可用");

@@ -13,8 +13,9 @@
 //   单帧 HBAO（蓝噪声抖动，noisy）→ 时域累积（motion vector 重投影 + 邻域 clamp）→
 //   4x4 box blur → 延迟光照 pass 采样（set 1 binding 4）。
 // 资源划分（2 帧槽重叠）：
-//   - 每帧槽：HBAO 参数 UBO / 累积参数 UBO / HBAO R16F 图 / 模糊输出 R16F 图 / 描述符 set；
-//   - 跨帧历史：累积 AO 的 ping-pong 两张 R16F 图（curr 写、prev 读，帧末翻转）；
+//   - AO 目标为半分辨率（1/2 宽高）：HBAO RG16F（R=AO, G=天空标志）/ 累积历史 RG16F / 模糊输出 R16F；
+//   - 每帧槽：HBAO 参数 UBO / 累积参数 UBO / HBAO 图 / 模糊输出图 / 描述符 set；
+//   - 跨帧历史：累积 AO 的 ping-pong 两张 RG16F 图（curr 写、prev 读，帧末翻转）；
 //   - 共享：64² 程序生成蓝噪声（R8，NEAREST + REPEAT）与三个采样器。
 // 跨帧历史读写由调用方在提交时用信号量串行化（见 VkRenderSystem）。
 namespace render::vk {
@@ -121,7 +122,8 @@ private:
 
     bool m_initialized = false;
     VkUploadManager* m_uploadManager = nullptr;
-    VkExtent2D m_extent{ 0, 0 };
+    VkExtent2D m_extent{ 0, 0 };       // AO 目标尺寸（半分辨率）
+    VkExtent2D m_fullExtent{ 0, 0 };   // 屏幕/深度全分辨率尺寸
 
     // 着色器模块与反射布局
     ShaderModule m_hbaoVert;

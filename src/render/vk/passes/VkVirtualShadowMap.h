@@ -90,7 +90,8 @@ public:
     // 录制可见度 pass → outVisImage/outVisView（VkShadowPass 本帧槽单帧可见度图）。
     // 结束时该图处于 SHADER_READ_ONLY_OPTIMAL（供时域累积 / 光照采样）。
     void recordVisibility(VkCommandBuffer cmd, uint32_t frameSlot,
-                          VkImage outVisImage, VkImageView outVisView);
+                          VkImage outVisImage, VkImageView outVisView,
+                          VkExtent2D outExtent);
 
     // 动态 caster（玩家模型）：每帧传入世界 AABB；页渲染时对本帧覆盖的脏页调用回调
     using ExtraCasterDrawFn = std::function<void(VkCommandBuffer, const glm::mat4& pageVP)>;

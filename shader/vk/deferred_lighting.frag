@@ -134,7 +134,8 @@ void main() {
 
     vec3 samplePos = data.position + data.normal * 0.01;
     vec3 blockLight = sampleLightCache(samplePos);
-    vec3 blockLightResult = blockLight * data.albedo * effectiveAO;
+    // 体素块光本身已有 flood-fill 的遮挡/距离衰减，不再叠乘屏幕空间 AO（避免双重遮挡）
+    vec3 blockLightResult = blockLight * data.albedo;
 
     vec3 emissiveResult = data.albedo * data.emissive;
 
@@ -151,7 +152,7 @@ void main() {
             atten *= atten;
             float ndl = max(dot(data.normal, normalize(Lv)), 0.0);
             result += u.pointLightColor[i].rgb * u.pointLightParams[i].y
-                    * atten * ndl * data.albedo * effectiveAO;
+                    * atten * ndl * data.albedo;
         }
     }
 

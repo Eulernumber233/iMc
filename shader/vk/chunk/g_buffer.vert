@@ -53,7 +53,6 @@ layout(std430, set = 3, binding = 2) readonly buffer EndLayerLookup {
     int lookup[256];
 };
 
-layout(location = 0) out vec3 vWorldPos;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vTexCoord;
 layout(location = 3) flat out int vBlockType;
@@ -112,14 +111,14 @@ void main() {
         else if (gl_VertexIndex == 2) { corner = q.p2; uv = q.uv23.xy; }
         else                       { corner = q.p3; uv = q.uv23.zw; }
 
-        vWorldPos     = blockOrigin + corner.xyz;
+        vec3 worldPos = blockOrigin + corner.xyz;
         vNormal       = q.n.xyz;
         vTexCoord     = uv;
         vBlockType    = int(aBlockType);
         vFaceIndex    = -1;
         vTextureLayer = int(q.meta.x);
         vFlags        = int(q.meta.y);
-        gl_Position = frame.viewProj * vec4(vWorldPos, 1.0);
+        gl_Position = frame.viewProj * vec4(worldPos, 1.0);
         return;
     }
 
@@ -134,7 +133,7 @@ void main() {
     translation[3] = vec4(blockPos, 1.0);
     mat4 model = translation * faceMatrix;
 
-    vWorldPos = (model * vec4(aPos, 1.0)).xyz;
+    vec3 worldPos = (model * vec4(aPos, 1.0)).xyz;
     vNormal = mat3(faceMatrix) * aNormal;
 
     vec2 uv = aTexCoord;
@@ -154,5 +153,5 @@ void main() {
     vTextureLayer = layer;
     vFlags = 0;
 
-    gl_Position = frame.viewProj * vec4(vWorldPos, 1.0);
+    gl_Position = frame.viewProj * vec4(worldPos, 1.0);
 }
